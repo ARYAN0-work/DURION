@@ -19,19 +19,14 @@ export class WorkflowRunner {
     initialContext: TContext,
   ): Promise<WorkflowExecutionResult<TContext>> {
     let context = initialContext;
-    let status: WorkflowStatus = 'PENDING';
-
-    status = 'RUNNING';
 
     for (const step of workflow.steps) {
       try {
         context = await step.execute(context);
       } catch (error) {
-        status = 'FAILED';
-
         return {
           workflowId: workflow.id,
-          status,
+          status: 'FAILED',
           context,
           failedStepId: step.id,
           error,
@@ -39,11 +34,9 @@ export class WorkflowRunner {
       }
     }
 
-    status = 'COMPLETED';
-
     return {
       workflowId: workflow.id,
-      status,
+      status: 'COMPLETED',
       context,
     };
   }
