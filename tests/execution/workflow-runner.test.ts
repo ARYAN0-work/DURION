@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+
+import { WorkflowDefinition } from '../../src/workflow/workflow-defnition.js';
+import type { WorkflowStep } from '../../src/workflow/workflow.types.js';
+
+import { WorkflowRunner } from '../../src/execution/workflow-runner.js';
+
+interface UserContext extends Record<string, unknown> {
+  name: string;
+  email: string;
+  isValid?: boolean;
+  userId?: string;
+}
+
+describe('WorkflowRunner', () => {
+  it('should execute all steps successfully', async () => {
+    const steps: WorkflowStep<UserContext>[] = [
+      {
+        id: 'validate-user',
+        name: 'Validate User',
+
+        async execute(context) {
+          return {
+            ...context,
+            isValid: true,
+          };
+        },
+      },
+
+      {
+        id: 'create-user',
+        name: 'Create User',
+
+        async execute(context) {
+          return {
+            ...context,
+            userId: 'user-123',
+          };
+        },
+      },
+    ];
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'user-registration',
+      'User Registration',
+      steps,
+    );
+
+    const runner = new WorkflowRunner();
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(result.context.isValid).toBe(true);
+    expect(result.context.userId).toBe('user-123');
+  });
+
+  it('should stop execution when a step fails', async () => {
+    const executedSteps: string[] = [];
+
+    const steps: WorkflowStep<UserContext>[] = [
+      {
+        id: 'validate-user',
+        name: 'Validate User',
+
+        async execute(context) {
+          executedSteps.push('validate-user');
+
+          return {
+            ...context,
+            isValid: true,
+          };
+        },
+      },
+
+      {
+        id: 'create-user',
+        name: 'Create User',
+
+        async execute() {
+          executedSteps.push('create-user');
+
+          throw new Error('Database connection failed');
+        },
+      },
+
+      {
+        id: 'send-email',
+        name: 'Send Welcome Email',
+
+        async execute(context) {
+          executedSteps.push('send-email');
+
+          return context;
+        },
+      },
+    ];
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'user-registration',
+      'User Registration',
+      steps,
+    );
+
+    const runner = new WorkflowRunner();
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(result.failedStepId).toBe('create-user');
+    expect(result.context.isValid).toBe(true);
+    expect(result.context.userId).toBeUndefined();
+
+    expect(executedSteps).toEqual([
+      'validate-user',
+      'create-user',
+    ]);
+  });
+});
