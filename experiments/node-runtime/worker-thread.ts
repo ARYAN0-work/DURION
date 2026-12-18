@@ -10,6 +10,7 @@ worker.on("online", () => {
   console.log("Durion: Worker is online");
 
   worker.postMessage({
+    type: "task",
     taskId: "task-001",
     duration: 3000,
   });
@@ -18,6 +19,12 @@ worker.on("online", () => {
 worker.on("message", (message) => {
   console.log("Durion: Received worker response");
   console.log(message);
+
+  console.log("Durion: Requesting worker shutdown");
+
+  worker.postMessage({
+    type: "shutdown",
+  });
 });
 
 worker.on("error", (error) => {
