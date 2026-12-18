@@ -4,26 +4,30 @@ import type {
 } from '../execution/execution.types.js';
 
 export interface ExecutionRepository {
-  // Workflow-level operations
-  createExecution(
-    execution: WorkflowExecution
-  ): Promise<void>;
+  createExecution(execution: WorkflowExecution): Promise<void>;
 
   findExecutionById(
     id: string
   ): Promise<WorkflowExecution | null>;
 
-  updateExecution(
-    execution: WorkflowExecution
+  createStepExecution(step: StepExecution): Promise<void>;
+
+  markStepRunning(
+    executionId: string,
+    stepId: string,
+    input: Record<string, unknown>
   ): Promise<void>;
 
-  // Step-level operations
-  createStepExecution(
-    step: StepExecution
+  completeStep(
+    step: StepExecution,
+    nextStep: number,
+    updatedContext: Record<string, unknown>
   ): Promise<void>;
 
-  updateStepExecution(
-    step: StepExecution
+  failStep(
+    executionId: string,
+    stepId: string,
+    error: string
   ): Promise<void>;
 
   findStepExecutions(
