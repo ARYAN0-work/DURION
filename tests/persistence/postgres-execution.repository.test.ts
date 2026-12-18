@@ -106,4 +106,45 @@ describe('PostgresExecutionRepository', () => {
 
     expect(savedSteps[0].status).toBe('COMPLETED');
   });
+
+  it('rolls back step completion when checkpoint update fails', async () => {
+  // Put the step back into RUNNING state.
+  await repository.markStepRunning(
+    executionId,
+    'step-1',
+    { userId: 101 }
+  );
+
+  const completedStep: StepExecution = {
+    ...step,
+    status: 'COMPLETED',
+    output: { userId: 101, created: true },
+  };
+
+  // Negative currentStep violates our database CHECK constraint.
+  await expect(
+    repository.completeStep(
+      completedStep,
+      -1,
+      { corrupted: true }
+    )
+  ).rejects.toThrow();
+
+  const savedExecution =
+    await repository.findExecutionById(executionId);
+
+  const savedSteps =
+    await repository.findStepExecutions(executionId);
+
+  // The first UPDATE must also have been rolled back.
+  expect(savedSteps[0].status).toBe('RUNNING');
+
+  // The workflow checkpoint must remain unchanged.
+  expect(savedExecution?.currentStep).toBe(1);
+
+  expect(savedExecution?.context).toEqual({
+    userId: 101,
+    created: true,
+  });
+});
 });
