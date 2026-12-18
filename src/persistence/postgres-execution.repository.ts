@@ -1,0 +1,222 @@
+import type { Pool } from 'pg';
+
+import type {
+  WorkflowExecution,
+  StepExecution,
+} from '../execution/execution.types.js';
+
+import type {
+  ExecutionRepository,
+} from './execution.repository.js';
+
+export class PostgresExecutionRepository
+  implements ExecutionRepository {
+
+  constructor(private readonly pool: Pool) {}
+
+  async createExecution(
+    execution: WorkflowExecution
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO workflow_executions
+       (id, workflow_id, status, current_step, context,
+        created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [
+        execution.id,
+        execution.workflowId,
+        execution.status,
+        execution.currentStep,
+        JSON.stringify(execution.context),
+        execution.createdAt,
+        execution.updatedAt,
+      ]
+    );
+  }
+
+  async findExecutionById(
+    id: string
+  ): Promise<WorkflowExecution | null> {
+    const result = await this.pool.query(
+      `SELECT * FROM workflow_executions WHERE id = $1`,
+      [id]
+    );
+
+    if (result.rows.length === 0) {
+      return null;
+    }
+
+    const row = result.rows[0];
+
+    return {
+      id: row.id,
+      workflowId: row.workflow_id,
+      status: row.status,
+      currentStep: row.current_step,
+      context: row.context,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  async createStepExecution(
+    step: StepExecution
+  ): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO step_executions
+       (id, execution_id, step_id, step_name, status,
+        input, output, error, retry_count,
+        started_at, completed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        step.id,
+        step.executionId,
+        step.stepId,
+        step.stepName,
+        step.status,
+        step.input ? JSON.stringify(step.input) : null,
+        step.output ? JSON.stringify(step.output) : null,
+        step.error ?? null,
+        step.retryCount,
+        step.startedAt ?? null,
+        step.completedAt ?? null,
+      ]
+    );
+  }
+
+  async markStepRunning(
+    executionId: string,
+    stepId: string,
+    input: Record<string, unknown>
+  ): Promise<void> {
+    const result = await this.pool.query(
+      `UPDATE step_executions
+       SET status = 'RUNNING',
+           input = $3,
+           started_at = NOW()
+       WHERE execution_id = $1 AND step_id = $2`,
+      [executionId, stepId, JSON.stringify(input)]
+    );
+
+    if (result.rowCount !== 1) {
+      throw new Error(`Step ${stepId} not found`);
+    }
+  }
+
+  async completeStep(
+    step: StepExecution,
+    nextStep: number,
+    updatedContext: Record<string, unknown>
+  ): Promise<void> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const stepResult = await client.query(
+        `UPDATE step_executions
+         SET status = 'COMPLETED',
+             output = $3,
+             completed_at = NOW(),
+             error = NULL
+         WHERE execution_id = $1 AND step_id = $2`,
+        [
+          step.executionId,
+          step.stepId,
+          JSON.stringify(step.output ?? {}),
+        ]
+      );
+
+      if (stepResult.rowCount !== 1) {
+        throw new Error(`Step ${step.stepId} not found`);
+      }
+
+      const executionResult = await client.query(
+        `UPDATE workflow_executions
+         SET current_step = $2,
+             context = $3,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [
+          step.executionId,
+          nextStep,
+          JSON.stringify(updatedContext),
+        ]
+      );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(
+          `Execution ${step.executionId} not found`
+        );
+      }
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async failStep(
+    executionId: string,
+    stepId: string,
+    error: string
+  ): Promise<void> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      await client.query(
+        `UPDATE step_executions
+         SET status = 'FAILED',
+             error = $3,
+             completed_at = NOW()
+         WHERE execution_id = $1 AND step_id = $2`,
+        [executionId, stepId, error]
+      );
+
+      await client.query(
+        `UPDATE workflow_executions
+         SET status = 'FAILED',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [executionId]
+      );
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async findStepExecutions(
+    executionId: string
+  ): Promise<StepExecution[]> {
+    const result = await this.pool.query(
+      `SELECT * FROM step_executions
+       WHERE execution_id = $1
+       ORDER BY started_at ASC NULLS FIRST, id ASC`,
+      [executionId]
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      executionId: row.execution_id,
+      stepId: row.step_id,
+      stepName: row.step_name,
+      status: row.status,
+      input: row.input ?? undefined,
+      output: row.output ?? undefined,
+      error: row.error ?? undefined,
+      retryCount: row.retry_count,
+      startedAt: row.started_at ?? undefined,
+      completedAt: row.completed_at ?? undefined,
+    }));
+  }
+}
