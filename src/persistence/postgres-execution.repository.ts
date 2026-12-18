@@ -219,4 +219,18 @@ export class PostgresExecutionRepository
       completedAt: row.completed_at ?? undefined,
     }));
   }
+
+  async completeExecution(executionId: string): Promise<void> {
+  const result = await this.pool.query(
+    `UPDATE workflow_executions
+     SET status = 'COMPLETED',
+         updated_at = NOW()
+     WHERE id = $1`,
+    [executionId]
+  );
+
+  if (result.rowCount !== 1) {
+    throw new Error(`Execution ${executionId} not found`);
+  }
+ }
 }
