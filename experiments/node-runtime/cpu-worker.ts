@@ -8,20 +8,30 @@ const port = parentPort;
 
 console.log("Worker: Initialized");
 
-port.on("message", (message: { taskId: string; duration: number }) => {
-  console.log(`Worker: Received task ${message.taskId}`);
+port.on("message", (message: { taskId?: string; duration?: number; type: string }) => {
+  if (message.type === "shutdown") {
+    console.log("Worker: Received shutdown signal");
 
-  const start = Date.now();
+    port.close();
 
-  while (Date.now() - start < message.duration) {
-    // Simulate CPU-intensive work
+    return;
   }
 
-  port.postMessage({
-    taskId: message.taskId,
-    status: "completed",
-    result: "Task executed successfully",
-  });
+  if (message.type === "task") {
+    console.log(`Worker: Received task ${message.taskId}`);
 
-  console.log(`Worker: Completed task ${message.taskId}`);
+    const start = Date.now();
+
+    while (Date.now() - start < message.duration!) {
+      // Simulate CPU-intensive work
+    }
+
+    port.postMessage({
+      taskId: message.taskId,
+      status: "completed",
+      result: "Task executed successfully",
+    });
+
+    console.log(`Worker: Completed task ${message.taskId}`);
+  }
 });
