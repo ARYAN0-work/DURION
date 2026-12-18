@@ -4,14 +4,24 @@ if (!parentPort) {
   throw new Error("Worker must run inside a worker thread");
 }
 
-console.log("Worker: CPU-intensive task started");
+const port = parentPort;
 
-const start = Date.now();
+console.log("Worker: Initialized");
 
-while (Date.now() - start < 5000) {
-  // Simulate CPU-intensive work
-}
+port.on("message", (message: { taskId: string; duration: number }) => {
+  console.log(`Worker: Received task ${message.taskId}`);
 
-console.log("Worker: CPU-intensive task finished");
+  const start = Date.now();
 
-parentPort.postMessage("CPU task completed");
+  while (Date.now() - start < message.duration) {
+    // Simulate CPU-intensive work
+  }
+
+  port.postMessage({
+    taskId: message.taskId,
+    status: "completed",
+    result: "Task executed successfully",
+  });
+
+  console.log(`Worker: Completed task ${message.taskId}`);
+});
