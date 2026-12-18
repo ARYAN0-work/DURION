@@ -24,6 +24,8 @@ export interface ExecutionRepository {
     updatedContext: Record<string, unknown>
   ): Promise<void>;
 
+  completeExecution(executionId: string): Promise<void>;
+
   failStep(
     executionId: string,
     stepId: string,
