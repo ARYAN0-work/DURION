@@ -71,43 +71,44 @@ export class WorkflowRunner {
         context,
       );
 
-      try {
-        const updatedContext = await step.execute(context);
+      let updatedContext: TContext;
 
-        const completedStep: StepExecution = {
-          ...stepExecution,
-          status: 'COMPLETED',
-          output: updatedContext,
-        };
-
-        await this.repository.completeStep(
-          completedStep,
-          workflow.steps.indexOf(step) + 1,
-          updatedContext,
-        );
-
-        context = updatedContext;
-
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-
-        await this.repository.failStep(
-          executionId,
-          step.id,
-          errorMessage,
-        );
-
-        return {
-          executionId,
-          workflowId: workflow.id,
-          status: 'FAILED',
-          context,
-          failedStepId: step.id,
-          error,
-        };
-      }
+    try {
+      updatedContext = await step.execute(context);
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+    
+      await this.repository.failStep(
+        executionId,
+        step.id,
+        errorMessage,
+      );
+    
+      return {
+        executionId,
+        workflowId: workflow.id,
+        status: 'FAILED',
+        context,
+        failedStepId: step.id,
+        error,
+      };
     }
+
+    const completedStep: StepExecution = {
+      ...stepExecution,
+      status: 'COMPLETED',
+      output: updatedContext,
+    };
+    
+    await this.repository.completeStep(
+      completedStep,
+      workflow.steps.indexOf(step) + 1,
+      updatedContext,
+    );
+    
+    context = updatedContext;
+}
 
     await this.repository.completeExecution(executionId);
 
