@@ -141,4 +141,49 @@ describe('WorkflowRunner', () => {
       'create-user',
     ]);
   });
+
+  it('should propagate persistence errors without marking the step as failed', async () => {
+  const repository = createMockRepository();
+
+  let failStepCalled = false;
+
+  repository.completeStep = async () => {
+    throw new Error('PostgreSQL connection lost');
+  };
+
+  repository.failStep = async () => {
+    failStepCalled = true;
+  };
+
+  const steps: WorkflowStep<UserContext>[] = [
+    {
+      id: 'create-user',
+      name: 'Create User',
+
+      async execute(context) {
+        return {
+          ...context,
+          userId: 'user-123',
+        };
+      },
+    },
+  ];
+
+  const workflow = new WorkflowDefinition<UserContext>(
+    'user-registration',
+    'User Registration',
+    steps,
+  );
+
+  const runner = new WorkflowRunner(repository);
+
+  await expect(
+    runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    }),
+  ).rejects.toThrow('PostgreSQL connection lost');
+
+  expect(failStepCalled).toBe(false);
+  });
 });
