@@ -1,13 +1,23 @@
 import { Worker } from "node:worker_threads";
 
-console.log("Durion: Starting execution");
-
 const worker = new Worker(
   new URL("./cpu-worker.ts", import.meta.url),
 );
 
-worker.on("message", (message: string) => {
-  console.log("Main Thread:", message);
+console.log("Durion: Main thread started");
+
+worker.on("online", () => {
+  console.log("Durion: Worker is online");
+
+  worker.postMessage({
+    taskId: "task-001",
+    duration: 3000,
+  });
+});
+
+worker.on("message", (message) => {
+  console.log("Durion: Received worker response");
+  console.log(message);
 });
 
 worker.on("error", (error) => {
@@ -15,11 +25,9 @@ worker.on("error", (error) => {
 });
 
 worker.on("exit", (code) => {
-  console.log("Worker exited with code:", code);
+  console.log(`Worker exited with code ${code}`);
 });
 
 setTimeout(() => {
-  console.log("Main Thread: Timer executed");
+  console.log("Durion: Main thread remains responsive");
 }, 1000);
-
-console.log("Durion: Main thread continues execution");
