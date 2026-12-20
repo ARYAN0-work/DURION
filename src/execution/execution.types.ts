@@ -10,26 +10,35 @@ export interface WorkflowExecution {
   updatedAt: Date;
 }
 
-export type StepStatus =
-  | 'PENDING'
-  | 'RUNNING'
-  | 'COMPLETED'
-  | 'FAILED';
-
-export interface StepExecution {
+export interface StepExecutionBase {
   readonly id: string;
   readonly executionId: string;
   readonly stepId: string;
   readonly stepName: string;
-
-  status: StepStatus;
-
-  input?: Record<string, unknown>;
-  output?: Record<string, unknown>;
-  error?: string;
-
-  retryCount: number;
-
-  startedAt?: Date;
-  completedAt?: Date;
+  readonly retryCount: number;
 }
+
+export type StepExecution =
+  | (StepExecutionBase & {
+      status: 'PENDING';
+      input: Record<string, unknown>;
+    })
+  | (StepExecutionBase & {
+      status: 'RUNNING';
+      input: Record<string, unknown>;
+      startedAt?: Date;
+    })
+  | (StepExecutionBase & {
+      status: 'COMPLETED';
+      input: Record<string, unknown>;
+      output: Record<string, unknown>;
+      startedAt?: Date;
+      completedAt?: Date;
+    })
+  | (StepExecutionBase & {
+      status: 'FAILED';
+      input: Record<string, unknown>;
+      error: string;
+      startedAt?: Date;
+      completedAt?: Date;
+    });
