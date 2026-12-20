@@ -132,7 +132,11 @@ describe('WorkflowRunner', () => {
     });
 
     expect(result.status).toBe('FAILED');
-    expect(result.failedStepId).toBe('create-user');
+
+    if (result.status === 'FAILED') {
+      expect(result.failedStepId).toBe('create-user');
+    }
+    
     expect(result.context.isValid).toBe(true);
     expect(result.context.userId).toBeUndefined();
 
