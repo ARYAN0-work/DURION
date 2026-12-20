@@ -19,7 +19,9 @@ export const workflowDefinitionSchema = z
   .object({
     id: nonEmptyString('Workflow ID'),
     name: nonEmptyString('Workflow name'),
-    steps: z.array(workflowStepSchema),
+    steps: z
+    .array(workflowStepSchema)
+    .min(1, 'Workflow must contain at least one step'),
   })
   .superRefine((workflow, ctx) => {
     const stepIds = new Set<string>();
