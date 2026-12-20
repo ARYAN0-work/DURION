@@ -1,4 +1,5 @@
 import type { WorkflowDefinition as IWorkflowDefinition, WorkflowStep } from './workflow.types.js';
+import { workflowDefinitionSchema } from './workflow.schemas.js';
 
 export class WorkflowDefinition<
   TContext extends Record<string, unknown> = Record<string, unknown>
@@ -9,12 +10,18 @@ export class WorkflowDefinition<
   readonly steps: readonly WorkflowStep<TContext>[];
 
   constructor(
-    id: string,
-    name: string,
-    steps: readonly WorkflowStep<TContext>[]
-  ) {
-    this.id = id;
-    this.name = name;
-    this.steps = steps;
-  }
+  id: string,
+  name: string,
+  steps: readonly WorkflowStep<TContext>[]
+) {
+  workflowDefinitionSchema.parse({
+    id,
+    name,
+    steps,
+  });
+
+  this.id = id;
+  this.name = name;
+  this.steps = steps;
+}
 }
