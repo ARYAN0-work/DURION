@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest';
+
+import { StepExecutionEntity } from '../../src/execution/entities/step-execution.js';
+
+function createStep() {
+  return new StepExecutionEntity({
+    id: 'step-execution-1',
+    executionId: 'execution-1',
+    stepId: 'step-1',
+    stepName: 'Create User',
+    retryCount: 0,
+    input: { userId: 'user-1' },
+  });
+}
+
+describe('StepExecutionEntity', () => {
+  it('should create a step in PENDING state', () => {
+    const step = createStep();
+
+    expect(step.status).toBe('PENDING');
+    expect(step.input).toEqual({ userId: 'user-1' });
+  });
+
+  it('should transition from PENDING to RUNNING', () => {
+    const step = createStep();
+
+    step.start();
+
+    expect(step.status).toBe('RUNNING');
+    expect(step.startedAt).toBeInstanceOf(Date);
+  });
+
+  it('should transition from RUNNING to COMPLETED', () => {
+    const step = createStep();
+
+    step.start();
+    step.complete({ result: 'success' });
+
+    expect(step.status).toBe('COMPLETED');
+    expect(step.output).toEqual({ result: 'success' });
+    expect(step.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('should transition from RUNNING to FAILED', () => {
+    const step = createStep();
+
+    step.start();
+    step.fail('Database connection failed');
+
+    expect(step.status).toBe('FAILED');
+    expect(step.error).toBe('Database connection failed');
+    expect(step.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('should not start a step more than once', () => {
+    const step = createStep();
+
+    step.start();
+
+    expect(() => step.start()).toThrow();
+  });
+
+  it('should not complete a step that is not RUNNING', () => {
+    const step = createStep();
+
+    expect(() => step.complete({ result: 'success' })).toThrow();
+  });
+
+  it('should not fail a step that is not RUNNING', () => {
+    const step = createStep();
+
+    expect(() => step.fail('Something failed')).toThrow();
+  });
+
+  it('should not restart a completed step', () => {
+    const step = createStep();
+
+    step.start();
+    step.complete({ result: 'success' });
+
+    expect(() => step.start()).toThrow();
+  });
+
+  it('should not restart a failed step', () => {
+    const step = createStep();
+
+    step.start();
+    step.fail('Something failed');
+
+    expect(() => step.start()).toThrow();
+  });
+
+  it('should return a PENDING snapshot', () => {
+    const step = createStep();
+
+    expect(step.toSnapshot()).toEqual({
+      id: 'step-execution-1',
+      executionId: 'execution-1',
+      stepId: 'step-1',
+      stepName: 'Create User',
+      retryCount: 0,
+      input: { userId: 'user-1' },
+      status: 'PENDING',
+    });
+  });
+
+  it('should return a COMPLETED snapshot', () => {
+    const step = createStep();
+
+    step.start();
+    step.complete({ result: 'success' });
+
+    const snapshot = step.toSnapshot();
+
+    expect(snapshot.status).toBe('COMPLETED');
+
+    if (snapshot.status === 'COMPLETED') {
+      expect(snapshot.output).toEqual({ result: 'success' });
+      expect(snapshot.startedAt).toBeInstanceOf(Date);
+      expect(snapshot.completedAt).toBeInstanceOf(Date);
+    }
+  });
+
+  it('should return a FAILED snapshot', () => {
+    const step = createStep();
+
+    step.start();
+    step.fail('Database connection failed');
+
+    const snapshot = step.toSnapshot();
+
+    expect(snapshot.status).toBe('FAILED');
+
+    if (snapshot.status === 'FAILED') {
+      expect(snapshot.error).toBe('Database connection failed');
+      expect(snapshot.startedAt).toBeInstanceOf(Date);
+      expect(snapshot.completedAt).toBeInstanceOf(Date);
+    }
+  });
+
+  it('should protect its input from external mutation', () => {
+    const step = createStep();
+
+    const input = step.input;
+    input.userId = 'modified-user';
+
+    expect(step.input.userId).toBe('user-1');
+  });
+});
