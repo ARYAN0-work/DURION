@@ -13,7 +13,7 @@ import { StepExecutionEntity } from './entities/step-execution.js';
 
 import type {
   ExecutionRepository,
-} from '../persistence/execution.repository.js';
+} from '../application/ports/execution.repository.js';
 
 export type WorkflowExecutionResult<
   TContext extends Record<string, unknown>
