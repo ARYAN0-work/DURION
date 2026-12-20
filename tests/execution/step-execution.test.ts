@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { StepExecutionEntity } from '../../src/domain/execution/entities/step-execution.js';
+import type { Clock } from '../../src/domain/clock.js';
+
+const fixedTime = new Date('2026-01-01T10:00:00Z');
+
+const fakeClock: Clock = {
+  now: () => new Date(fixedTime),
+};
 
 function createStep() {
   return new StepExecutionEntity({
@@ -10,7 +17,7 @@ function createStep() {
     stepName: 'Create User',
     retryCount: 0,
     input: { userId: 'user-1' },
-  });
+  }, fakeClock);
 }
 
 describe('StepExecutionEntity', () => {

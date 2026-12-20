@@ -1,4 +1,5 @@
 import type { StepExecution } from '../execution.types.js';
+import type { Clock } from '../../clock.js';
 
 export interface StepExecutionProps {
   readonly id: string;
@@ -23,7 +24,10 @@ export class StepExecutionEntity {
   private _startedAt?: Date;
   private _completedAt?: Date;
 
-  constructor(props: StepExecutionProps) {
+  constructor(
+    props: StepExecutionProps,
+    private readonly clock: Clock,
+  ) {
     this.id = props.id;
     this.executionId = props.executionId;
     this.stepId = props.stepId;
@@ -62,7 +66,7 @@ export class StepExecutionEntity {
     }
 
     this._status = 'RUNNING';
-    this._startedAt = new Date();
+    this._startedAt = this.clock.now();
   }
 
   complete(output: Record<string, unknown>): void {
@@ -72,7 +76,7 @@ export class StepExecutionEntity {
 
     this._status = 'COMPLETED';
     this._output = { ...output };
-    this._completedAt = new Date();
+    this._completedAt = this.clock.now();
   }
 
   fail(error: string): void {
@@ -82,7 +86,7 @@ export class StepExecutionEntity {
 
     this._status = 'FAILED';
     this._error = error;
-    this._completedAt = new Date();
+    this._completedAt = this.clock.now();
   }
 
   toSnapshot(): StepExecution {
