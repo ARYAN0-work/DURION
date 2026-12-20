@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { StepExecutionEntity } from '../../src/execution/entities/step-execution.js';
+import { StepExecutionEntity } from '../../src/domain/execution/entities/step-execution.js';
 
 function createStep() {
   return new StepExecutionEntity({
