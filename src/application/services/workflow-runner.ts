@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto';
+
 import type { Clock } from '../../domain/clock.js';
+import type { IdGenerator } from '../ports/id-generator.js';
 
 import type {
   WorkflowDefinition,
@@ -38,6 +39,7 @@ export class WorkflowRunner {
   constructor(
     private readonly repository: ExecutionRepository,
     private readonly clock: Clock,
+    private readonly idGenerator: IdGenerator,
   ) {}
 
   async execute<TContext extends Record<string, unknown>>(
@@ -45,7 +47,7 @@ export class WorkflowRunner {
     initialContext: TContext,
   ): Promise<WorkflowExecutionResult<TContext>> {
 
-    const executionId = randomUUID();
+    const executionId = this.idGenerator.generate();
     let context = initialContext;
 
     const now = this.clock.now();
@@ -71,7 +73,7 @@ export class WorkflowRunner {
     for (const step of workflow.steps) {
 
       const stepExecution = new StepExecutionEntity({
-        id: randomUUID(),
+        id: this.idGenerator.generate(),
         executionId,
         stepId: step.id,
         stepName: step.name,

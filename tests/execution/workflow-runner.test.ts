@@ -7,6 +7,13 @@ import { WorkflowRunner } from '../../src/application/services/workflow-runner.j
 
 import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
 import type { Clock } from '../../src/domain/clock.js';
+import type { IdGenerator } from '../../src/application/ports/id-generator.js';
+
+let generatedId = 0;
+
+const fakeIdGenerator: IdGenerator = {
+  generate: () => `test-id-${++generatedId}`,
+};
 
 const fakeClock: Clock = {
   now: () => new Date('2026-01-01T10:00:00Z'),
@@ -70,7 +77,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(createMockRepository(), fakeClock);
+    const runner = new WorkflowRunner(createMockRepository(), fakeClock, fakeIdGenerator);
 
     const result = await runner.execute(workflow, {
       name: 'Aryan',
@@ -129,7 +136,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(createMockRepository(), fakeClock);
+    const runner = new WorkflowRunner(createMockRepository(), fakeClock, fakeIdGenerator);
 
     const result = await runner.execute(workflow, {
       name: 'Aryan',
@@ -184,7 +191,7 @@ describe('WorkflowRunner', () => {
     steps,
   );
 
-  const runner = new WorkflowRunner(repository, fakeClock);
+  const runner = new WorkflowRunner(repository, fakeClock, fakeIdGenerator);
 
   await expect(
     runner.execute(workflow, {
