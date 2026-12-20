@@ -82,6 +82,7 @@ describe('PostgresExecutionRepository', () => {
     const completedStep: StepExecution = {
       ...step,
       status: 'COMPLETED',
+      input: { userId: 101 },
       output: { userId: 101, created: true },
     };
 
@@ -118,6 +119,7 @@ describe('PostgresExecutionRepository', () => {
   const completedStep: StepExecution = {
     ...step,
     status: 'COMPLETED',
+    input: { userId: 101 },
     output: { userId: 101, created: true },
   };
 
