@@ -19,7 +19,7 @@ export interface ExecutionRepository {
   ): Promise<void>;
 
   completeStep(
-    step: StepExecution,
+    step: Extract<StepExecution, { status: 'COMPLETED' }>,
     nextStep: number,
     updatedContext: Record<string, unknown>
   ): Promise<void>;
