@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import { WorkflowExecution } from '../../src/domain/execution/entities/workflow-execution.js';
+import type { Clock } from '../../src/domain/clock.js';
+
+const fixedTime = new Date('2026-01-01T10:00:00Z');
+
+const fakeClock: Clock = {
+  now: () => new Date(fixedTime),
+};
 
 function createExecution() {
   return new WorkflowExecution({
@@ -11,7 +18,7 @@ function createExecution() {
     context: { userId: 'user-1' },
     createdAt: new Date('2026-01-01T10:00:00Z'),
     updatedAt: new Date('2026-01-01T10:00:00Z'),
-  });
+  }, fakeClock);
 }
 
 describe('WorkflowExecution', () => {

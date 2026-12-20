@@ -1,4 +1,5 @@
 import type { WorkflowStatus } from '../../workflow/workflow.types.js';
+import type { Clock } from '../../clock.js';
 import type {
   WorkflowExecution as WorkflowExecutionSnapshot,
 } from '../execution.types.js';
@@ -35,7 +36,10 @@ export class WorkflowExecution {
   };
 }
 
-  constructor(props: WorkflowExecutionProps) {
+  constructor(
+    props: WorkflowExecutionProps,
+    private readonly clock: Clock,
+  ) {
     this.id = props.id;
     this.workflowId = props.workflowId;
 
@@ -117,6 +121,6 @@ export class WorkflowExecution {
   }
 
   private touch(): void {
-    this._updatedAt = new Date();
+    this._updatedAt = this.clock.now();
   }
 }
