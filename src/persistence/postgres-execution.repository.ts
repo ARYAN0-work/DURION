@@ -62,6 +62,20 @@ export class PostgresExecutionRepository
   async createStepExecution(
     step: StepExecution
   ): Promise<void> {
+    const output =
+      step.status === 'COMPLETED' ? step.output : null;
+
+    const error =
+      step.status === 'FAILED' ? step.error : null;
+
+    const startedAt =
+      step.status !== 'PENDING' ? step.startedAt ?? null : null;
+
+    const completedAt =
+      step.status === 'COMPLETED' || step.status === 'FAILED'
+        ? step.completedAt ?? null
+        : null;
+
     await this.pool.query(
       `INSERT INTO step_executions
        (id, execution_id, step_id, step_name, status,
@@ -75,11 +89,11 @@ export class PostgresExecutionRepository
         step.stepName,
         step.status,
         step.input ? JSON.stringify(step.input) : null,
-        step.output ? JSON.stringify(step.output) : null,
-        step.error ?? null,
+        output ? JSON.stringify(output) : null,
+        error,
         step.retryCount,
-        step.startedAt ?? null,
-        step.completedAt ?? null,
+        startedAt,
+        completedAt,
       ]
     );
   }
@@ -104,7 +118,7 @@ export class PostgresExecutionRepository
   }
 
   async completeStep(
-    step: StepExecution,
+    step: Extract<StepExecution, { status: 'COMPLETED' }>,
     nextStep: number,
     updatedContext: Record<string, unknown>
   ): Promise<void> {
