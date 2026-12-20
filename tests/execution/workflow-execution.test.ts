@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest';
+
+import { WorkflowExecution } from '../../src/execution/entities/workflow-execution.js';
+
+function createExecution() {
+  return new WorkflowExecution({
+    id: 'execution-1',
+    workflowId: 'workflow-1',
+    status: 'PENDING',
+    currentStep: 0,
+    context: { userId: 'user-1' },
+    createdAt: new Date('2026-01-01T10:00:00Z'),
+    updatedAt: new Date('2026-01-01T10:00:00Z'),
+  });
+}
+
+describe('WorkflowExecution', () => {
+  it('should create an execution in PENDING state', () => {
+    const execution = createExecution();
+
+    expect(execution.status).toBe('PENDING');
+    expect(execution.currentStep).toBe(0);
+    expect(execution.id).toBe('execution-1');
+    expect(execution.workflowId).toBe('workflow-1');
+  });
+
+  it('should transition from PENDING to RUNNING', () => {
+    const execution = createExecution();
+
+    execution.start();
+
+    expect(execution.status).toBe('RUNNING');
+  });
+
+  it('should transition from RUNNING to COMPLETED', () => {
+    const execution = createExecution();
+
+    execution.start();
+    execution.complete();
+
+    expect(execution.status).toBe('COMPLETED');
+  });
+
+  it('should transition from RUNNING to FAILED', () => {
+    const execution = createExecution();
+
+    execution.start();
+    execution.fail();
+
+    expect(execution.status).toBe('FAILED');
+  });
+
+  it('should not start an execution more than once', () => {
+    const execution = createExecution();
+
+    execution.start();
+
+    expect(() => execution.start()).toThrow();
+  });
+
+  it('should not complete an execution that is not RUNNING', () => {
+    const execution = createExecution();
+
+    expect(() => execution.complete()).toThrow();
+  });
+
+  it('should not fail an execution that is not RUNNING', () => {
+    const execution = createExecution();
+
+    expect(() => execution.fail()).toThrow();
+  });
+
+  it('should advance the current step and update context', () => {
+    const execution = createExecution();
+
+    execution.start();
+    execution.advanceStep(1, { userId: 'user-1', result: 'success' });
+
+    expect(execution.currentStep).toBe(1);
+    expect(execution.context).toEqual({
+      userId: 'user-1',
+      result: 'success',
+    });
+  });
+
+  it('should reject skipped checkpoints', () => {
+    const execution = createExecution();
+
+    execution.start();
+
+    expect(() =>
+      execution.advanceStep(2, { result: 'success' }),
+    ).toThrow();
+  });
+
+  it('should not advance a completed execution', () => {
+    const execution = createExecution();
+
+    execution.start();
+    execution.complete();
+
+    expect(() =>
+      execution.advanceStep(1, { result: 'success' }),
+    ).toThrow();
+  });
+
+  it('should not advance a failed execution', () => {
+    const execution = createExecution();
+
+    execution.start();
+    execution.fail();
+
+    expect(() =>
+      execution.advanceStep(1, { result: 'success' }),
+    ).toThrow();
+  });
+});
