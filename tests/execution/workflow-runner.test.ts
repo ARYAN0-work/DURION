@@ -5,7 +5,7 @@ import type { WorkflowStep } from '../../src/workflow/workflow.types.js';
 
 import { WorkflowRunner } from '../../src/execution/workflow-runner.js';
 
-import type { ExecutionRepository } from '../../src/persistence/execution.repository.js';
+import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
 
 interface UserContext extends Record<string, unknown> {
   name: string;
