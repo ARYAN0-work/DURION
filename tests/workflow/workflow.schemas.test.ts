@@ -110,4 +110,14 @@ describe('workflowDefinitionSchema', () => {
 
     expect(result.success).toBe(false);
   });
+
+  it('should reject a workflow with no steps', () => {
+  const result = workflowDefinitionSchema.safeParse({
+    id: 'empty-workflow',
+    name: 'Empty Workflow',
+    steps: [],
+  });
+
+  expect(result.success).toBe(false);
+  });
 });
