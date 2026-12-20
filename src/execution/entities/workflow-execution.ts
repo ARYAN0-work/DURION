@@ -1,5 +1,7 @@
 import type { WorkflowStatus } from '../../workflow/workflow.types.js';
-
+import type {
+  WorkflowExecution as WorkflowExecutionSnapshot,
+} from '../execution.types.js';
 export interface WorkflowExecutionProps {
   readonly id: string;
   readonly workflowId: string;
@@ -20,6 +22,18 @@ export class WorkflowExecution {
 
   readonly createdAt: Date;
   private _updatedAt: Date;
+
+  toSnapshot(): WorkflowExecutionSnapshot {
+  return {
+    id: this.id,
+    workflowId: this.workflowId,
+    status: this._status,
+    currentStep: this._currentStep,
+    context: this.context,
+    createdAt: this.createdAt,
+    updatedAt: this._updatedAt,
+  };
+}
 
   constructor(props: WorkflowExecutionProps) {
     this.id = props.id;
