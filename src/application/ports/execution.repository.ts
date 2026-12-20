@@ -1,7 +1,7 @@
 import type {
   WorkflowExecution,
   StepExecution,
-} from '../../execution/execution.types.js';
+} from '../../domain/execution/execution.types.js';
 
 export interface ExecutionRepository {
   createExecution(execution: WorkflowExecution): Promise<void>;
