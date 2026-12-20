@@ -3,7 +3,7 @@ import type { Pool } from 'pg';
 import type {
   WorkflowExecution,
   StepExecution,
-} from '../../execution/execution.types.js';
+} from '../../domain/execution/execution.types.js';
 
 import type {
   ExecutionRepository,
