@@ -1,0 +1,131 @@
+import type { StepExecution } from '../execution.types.js';
+
+export interface StepExecutionProps {
+  readonly id: string;
+  readonly executionId: string;
+  readonly stepId: string;
+  readonly stepName: string;
+  readonly retryCount: number;
+  readonly input: Record<string, unknown>;
+}
+
+export class StepExecutionEntity {
+  readonly id: string;
+  readonly executionId: string;
+  readonly stepId: string;
+  readonly stepName: string;
+  readonly retryCount: number;
+
+  private _status: StepExecution['status'] = 'PENDING';
+  private _input: Record<string, unknown>;
+  private _output?: Record<string, unknown>;
+  private _error?: string;
+  private _startedAt?: Date;
+  private _completedAt?: Date;
+
+  constructor(props: StepExecutionProps) {
+    this.id = props.id;
+    this.executionId = props.executionId;
+    this.stepId = props.stepId;
+    this.stepName = props.stepName;
+    this.retryCount = props.retryCount;
+    this._input = { ...props.input };
+  }
+
+  get status(): StepExecution['status'] {
+    return this._status;
+  }
+
+  get input(): Record<string, unknown> {
+    return { ...this._input };
+  }
+
+  get output(): Record<string, unknown> | undefined {
+    return this._output ? { ...this._output } : undefined;
+  }
+
+  get error(): string | undefined {
+    return this._error;
+  }
+
+  get startedAt(): Date | undefined {
+    return this._startedAt ? new Date(this._startedAt) : undefined;
+  }
+
+  get completedAt(): Date | undefined {
+    return this._completedAt ? new Date(this._completedAt) : undefined;
+  }
+
+  start(): void {
+    if (this._status !== 'PENDING') {
+      throw new Error('Only pending steps can be started');
+    }
+
+    this._status = 'RUNNING';
+    this._startedAt = new Date();
+  }
+
+  complete(output: Record<string, unknown>): void {
+    if (this._status !== 'RUNNING') {
+      throw new Error('Only running steps can be completed');
+    }
+
+    this._status = 'COMPLETED';
+    this._output = { ...output };
+    this._completedAt = new Date();
+  }
+
+  fail(error: string): void {
+    if (this._status !== 'RUNNING') {
+      throw new Error('Only running steps can be failed');
+    }
+
+    this._status = 'FAILED';
+    this._error = error;
+    this._completedAt = new Date();
+  }
+
+  toSnapshot(): StepExecution {
+    const base = {
+      id: this.id,
+      executionId: this.executionId,
+      stepId: this.stepId,
+      stepName: this.stepName,
+      retryCount: this.retryCount,
+      input: this.input,
+    };
+
+    switch (this._status) {
+      case 'PENDING':
+        return {
+          ...base,
+          status: 'PENDING',
+        };
+
+      case 'RUNNING':
+        return {
+          ...base,
+          status: 'RUNNING',
+          startedAt: this.startedAt,
+        };
+
+      case 'COMPLETED':
+        return {
+          ...base,
+          status: 'COMPLETED',
+          output: this.output!,
+          startedAt: this.startedAt,
+          completedAt: this.completedAt,
+        };
+
+      case 'FAILED':
+        return {
+          ...base,
+          status: 'FAILED',
+          error: this._error!,
+          startedAt: this.startedAt,
+          completedAt: this.completedAt,
+        };
+    }
+  }
+}
