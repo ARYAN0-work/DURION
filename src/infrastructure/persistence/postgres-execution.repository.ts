@@ -3,11 +3,11 @@ import type { Pool } from 'pg';
 import type {
   WorkflowExecution,
   StepExecution,
-} from '../execution/execution.types.js';
+} from '../../execution/execution.types.js';
 
 import type {
   ExecutionRepository,
-} from '../application/ports/execution.repository.js';
+} from '../../application/ports/execution.repository.js';
 
 export class PostgresExecutionRepository
   implements ExecutionRepository {
