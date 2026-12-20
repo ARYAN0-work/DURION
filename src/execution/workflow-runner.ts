@@ -14,16 +14,23 @@ import type {
   ExecutionRepository,
 } from '../persistence/execution.repository.js';
 
-export interface WorkflowExecutionResult<
+export type WorkflowExecutionResult<
   TContext extends Record<string, unknown>
-> {
-  readonly executionId: string;
-  readonly workflowId: string;
-  readonly status: WorkflowStatus;
-  readonly context: TContext;
-  readonly failedStepId?: string;
-  readonly error?: unknown;
-}
+> =
+  | {
+      readonly executionId: string;
+      readonly workflowId: string;
+      readonly status: 'COMPLETED';
+      readonly context: TContext;
+    }
+  | {
+      readonly executionId: string;
+      readonly workflowId: string;
+      readonly status: 'FAILED';
+      readonly context: TContext;
+      readonly failedStepId: string;
+      readonly error: unknown;
+    };
 
 export class WorkflowRunner {
   constructor(
