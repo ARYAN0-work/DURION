@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { WorkflowDefinition } from '../../src/workflow/workflow-defnition.js';
 import type { WorkflowStep } from '../../src/workflow/workflow.types.js';
 
-import { WorkflowRunner } from '../../src/execution/workflow-runner.js';
+import { WorkflowRunner } from '../../src/application/services/workflow-runner.js';
 
 import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
 
