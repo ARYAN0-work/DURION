@@ -2,18 +2,18 @@ import { randomUUID } from 'node:crypto';
 
 import type {
   WorkflowDefinition,
-} from '../workflow/workflow.types.js';
+} from '../../workflow/workflow.types.js';
 
 import type {
   StepExecution,
-} from './execution.types.js';
+} from '../../execution/execution.types.js'
 
-import { WorkflowExecution } from './entities/workflow-execution.js';
-import { StepExecutionEntity } from './entities/step-execution.js';
+import { WorkflowExecution } from '../../execution/entities/workflow-execution.js';
+import { StepExecutionEntity } from '../../execution/entities/step-execution.js'
 
 import type {
   ExecutionRepository,
-} from '../application/ports/execution.repository.js';
+} from '../ports/execution.repository.js';
 
 export type WorkflowExecutionResult<
   TContext extends Record<string, unknown>
