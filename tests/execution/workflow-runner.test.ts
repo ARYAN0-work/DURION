@@ -6,6 +6,11 @@ import type { WorkflowStep } from '../../src/domain/workflow/workflow.types.js';
 import { WorkflowRunner } from '../../src/application/services/workflow-runner.js';
 
 import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
+import type { Clock } from '../../src/domain/clock.js';
+
+const fakeClock: Clock = {
+  now: () => new Date('2026-01-01T10:00:00Z'),
+};
 
 interface UserContext extends Record<string, unknown> {
   name: string;
@@ -65,7 +70,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(createMockRepository());
+    const runner = new WorkflowRunner(createMockRepository(), fakeClock);
 
     const result = await runner.execute(workflow, {
       name: 'Aryan',
@@ -124,7 +129,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(createMockRepository());
+    const runner = new WorkflowRunner(createMockRepository(), fakeClock);
 
     const result = await runner.execute(workflow, {
       name: 'Aryan',
@@ -179,7 +184,7 @@ describe('WorkflowRunner', () => {
     steps,
   );
 
-  const runner = new WorkflowRunner(repository);
+  const runner = new WorkflowRunner(repository, fakeClock);
 
   await expect(
     runner.execute(workflow, {

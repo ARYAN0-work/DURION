@@ -36,7 +36,8 @@ export type WorkflowExecutionResult<
 
 export class WorkflowRunner {
   constructor(
-    private readonly repository: ExecutionRepository
+    private readonly repository: ExecutionRepository,
+    private readonly clock: Clock,
   ) {}
 
   async execute<TContext extends Record<string, unknown>>(
@@ -76,7 +77,7 @@ export class WorkflowRunner {
         stepName: step.name,
         retryCount: 0,
         input: context,
-      });
+      }, this.clock);
 
       await this.repository.createStepExecution(
         stepExecution.toSnapshot(),
