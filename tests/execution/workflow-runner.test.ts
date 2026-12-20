@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkflowDefinition } from '../../src/workflow/workflow-defnition.js';
-import type { WorkflowStep } from '../../src/workflow/workflow.types.js';
+import { WorkflowDefinition } from '../../src/domain/workflow/workflow-defnition.js';
+import type { WorkflowStep } from '../../src/domain/workflow/workflow.types.js';
 
 import { WorkflowRunner } from '../../src/application/services/workflow-runner.js';
 

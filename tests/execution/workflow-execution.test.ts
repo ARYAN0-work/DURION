@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkflowExecution } from '../../src/execution/entities/workflow-execution.js';
+import { WorkflowExecution } from '../../src/domain/execution/entities/workflow-execution.js';
 
 function createExecution() {
   return new WorkflowExecution({
