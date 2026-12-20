@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Clock } from '../../domain/clock.js';
 
 import type {
   WorkflowDefinition,
@@ -46,7 +47,7 @@ export class WorkflowRunner {
     const executionId = randomUUID();
     let context = initialContext;
 
-    const now = new Date();
+    const now = this.clock.now();
 
     // Create and start workflow execution.
     const execution = new WorkflowExecution({
@@ -57,7 +58,7 @@ export class WorkflowRunner {
       context,
       createdAt: now,
       updatedAt: now,
-    });
+    }, this.clock);
 
     execution.start();
 
