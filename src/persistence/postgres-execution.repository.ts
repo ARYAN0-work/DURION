@@ -7,7 +7,7 @@ import type {
 
 import type {
   ExecutionRepository,
-} from './execution.repository.js';
+} from '../application/ports/execution.repository.js';
 
 export class PostgresExecutionRepository
   implements ExecutionRepository {
