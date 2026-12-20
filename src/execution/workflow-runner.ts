@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import type {
   WorkflowDefinition,
-  WorkflowStatus,
 } from '../workflow/workflow.types.js';
 
 import type {
-  WorkflowExecution,
   StepExecution,
 } from './execution.types.js';
+
+import { WorkflowExecution } from './entities/workflow-execution.js';
+import { StepExecutionEntity } from './entities/step-execution.js';
 
 import type {
   ExecutionRepository,
@@ -47,30 +48,40 @@ export class WorkflowRunner {
 
     const now = new Date();
 
-    const execution: WorkflowExecution = {
+    // Create and start workflow execution.
+    const execution = new WorkflowExecution({
       id: executionId,
       workflowId: workflow.id,
-      status: 'RUNNING',
+      status: 'PENDING',
       currentStep: 0,
       context,
       createdAt: now,
       updatedAt: now,
-    };
+    });
 
-    await this.repository.createExecution(execution);
+    execution.start();
 
+    await this.repository.createExecution(
+      execution.toSnapshot(),
+    );
+
+    // Execute workflow steps sequentially.
     for (const step of workflow.steps) {
-      const stepExecution: StepExecution = {
+
+      const stepExecution = new StepExecutionEntity({
         id: randomUUID(),
         executionId,
         stepId: step.id,
         stepName: step.name,
-        status: 'PENDING',
-        input: context,
         retryCount: 0,
-      };
+        input: context,
+      });
 
-      await this.repository.createStepExecution(stepExecution);
+      await this.repository.createStepExecution(
+        stepExecution.toSnapshot(),
+      );
+
+      stepExecution.start();
 
       await this.repository.markStepRunning(
         executionId,
@@ -80,42 +91,51 @@ export class WorkflowRunner {
 
       let updatedContext: TContext;
 
-    try {
-      updatedContext = await step.execute(context);
-    } catch (error) {
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-    
-      await this.repository.failStep(
-        executionId,
-        step.id,
-        errorMessage,
+      try {
+        updatedContext = await step.execute(context);
+      } catch (error) {
+
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+
+        stepExecution.fail(errorMessage);
+        execution.fail();
+
+        await this.repository.failStep(
+          executionId,
+          step.id,
+          errorMessage,
+        );
+
+        return {
+          executionId,
+          workflowId: workflow.id,
+          status: 'FAILED',
+          context,
+          failedStepId: step.id,
+          error,
+        };
+      }
+
+      stepExecution.complete(updatedContext);
+
+      const nextStep = execution.currentStep + 1;
+
+      execution.advanceStep(nextStep, updatedContext);
+
+      await this.repository.completeStep(
+        stepExecution.toSnapshot() as Extract<
+          StepExecution,
+          { status: 'COMPLETED' }
+        >,
+        nextStep,
+        updatedContext,
       );
-    
-      return {
-        executionId,
-        workflowId: workflow.id,
-        status: 'FAILED',
-        context,
-        failedStepId: step.id,
-        error,
-      };
+
+      context = updatedContext;
     }
 
-    const completedStep: StepExecution = {
-      ...stepExecution,
-      status: 'COMPLETED',
-      output: updatedContext,
-    };
-    
-    await this.repository.completeStep(
-      completedStep,
-      workflow.steps.indexOf(step) + 1,
-      updatedContext,
-    );
-    
-    context = updatedContext;
-}
+    execution.complete();
 
     await this.repository.completeExecution(executionId);
 
