@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { workflowDefinitionSchema } from '../../src/workflow/workflow.schemas.js';
+import { workflowDefinitionSchema } from '../../src/domain/workflow/workflow.schemas.js';
 
 describe('workflowDefinitionSchema', () => {
   const validWorkflow = {

@@ -7,7 +7,7 @@ import { PostgresExecutionRepository } from '../../src/infrastructure/persistenc
 import type {
   WorkflowExecution,
   StepExecution,
-} from '../../src/execution/execution.types.js';
+} from '../../src/domain/execution/execution.types.js';
 
 describe('PostgresExecutionRepository', () => {
   const repository = new PostgresExecutionRepository(pool);
