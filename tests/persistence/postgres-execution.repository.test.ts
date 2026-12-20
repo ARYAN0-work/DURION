@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { pool } from '../../src/persistence/database.js';
-import { PostgresExecutionRepository } from '../../src/persistence/postgres-execution.repository.js';
+import { pool } from '../../src/infrastructure/persistence/database.js';
+import { PostgresExecutionRepository } from '../../src/infrastructure/persistence/postgres-execution.repository.js';
 
 import type {
   WorkflowExecution,
