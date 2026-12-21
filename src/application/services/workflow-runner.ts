@@ -131,9 +131,11 @@ export class WorkflowRunner {
 
       try {
         updatedContext = await step.execute(
-          context,
+          cloneExecutionContext(context),
           options.signal,
         );
+
+        updatedContext = cloneExecutionContext(updatedContext);
 
         // A step may resolve even after its signal was aborted.
         // Never persist its result after cancellation was requested.
