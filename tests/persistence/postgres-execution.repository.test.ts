@@ -109,6 +109,18 @@ describe('PostgresExecutionRepository', () => {
   });
 
   it('rolls back step completion when checkpoint update fails', async () => {
+  // Reset the previously completed fixture step to PENDING.
+  await pool.query(
+    `UPDATE step_executions
+     SET status = 'PENDING',
+         output = NULL,
+         completed_at = NULL,
+         started_at = NULL,
+         error = NULL
+     WHERE execution_id = $1 AND step_id = $2`,
+    [executionId, 'step-1']
+  );
+
   // Put the step back into RUNNING state.
   await repository.markStepRunning(
     executionId,

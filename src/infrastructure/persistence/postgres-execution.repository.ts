@@ -162,13 +162,33 @@ export class PostgresExecutionRepository
     try {
       await client.query('BEGIN');
 
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [step.executionId]
+      );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(`Execution ${step.executionId} not found`);
+      }
+
+      if (executionResult.rows[0].status !== 'RUNNING') {
+        throw new Error(
+          `Cannot complete step: execution ${step.executionId} is not RUNNING`
+        );
+      }
+
       const stepResult = await client.query(
         `UPDATE step_executions
          SET status = 'COMPLETED',
              output = $3,
              completed_at = NOW(),
              error = NULL
-         WHERE execution_id = $1 AND step_id = $2`,
+         WHERE execution_id = $1
+           AND step_id = $2
+           AND status = 'RUNNING'`,
         [
           step.executionId,
           step.stepId,
@@ -177,15 +197,18 @@ export class PostgresExecutionRepository
       );
 
       if (stepResult.rowCount !== 1) {
-        throw new Error(`Step ${step.stepId} not found`);
+        throw new Error(
+          `Step ${step.stepId} not found or cannot transition to COMPLETED`
+        );
       }
 
-      const executionResult = await client.query(
+      const checkpointResult = await client.query(
         `UPDATE workflow_executions
          SET current_step = $2,
              context = $3,
              updated_at = NOW()
-         WHERE id = $1`,
+         WHERE id = $1
+           AND status = 'RUNNING'`,
         [
           step.executionId,
           nextStep,
@@ -193,9 +216,9 @@ export class PostgresExecutionRepository
         ]
       );
 
-      if (executionResult.rowCount !== 1) {
+      if (checkpointResult.rowCount !== 1) {
         throw new Error(
-          `Execution ${step.executionId} not found`
+          `Execution ${step.executionId} cannot update its checkpoint`
         );
       }
 
@@ -218,22 +241,55 @@ export class PostgresExecutionRepository
     try {
       await client.query('BEGIN');
 
-      await client.query(
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(`Execution ${executionId} not found`);
+      }
+
+      if (executionResult.rows[0].status !== 'RUNNING') {
+        throw new Error(
+          `Cannot fail step: execution ${executionId} is not RUNNING`
+        );
+      }
+
+      const stepResult = await client.query(
         `UPDATE step_executions
          SET status = 'FAILED',
              error = $3,
              completed_at = NOW()
-         WHERE execution_id = $1 AND step_id = $2`,
+         WHERE execution_id = $1
+           AND step_id = $2
+           AND status = 'RUNNING'`,
         [executionId, stepId, error]
       );
 
-      await client.query(
+      if (stepResult.rowCount !== 1) {
+        throw new Error(
+          `Step ${stepId} not found or cannot transition to FAILED`
+        );
+      }
+
+      const failureResult = await client.query(
         `UPDATE workflow_executions
          SET status = 'FAILED',
              updated_at = NOW()
-         WHERE id = $1`,
+         WHERE id = $1
+           AND status = 'RUNNING'`,
         [executionId]
       );
+
+      if (failureResult.rowCount !== 1) {
+        throw new Error(
+          `Execution ${executionId} cannot transition to FAILED`
+        );
+      }
 
       await client.query('COMMIT');
     } catch (error) {
@@ -325,16 +381,20 @@ export class PostgresExecutionRepository
   }
 
   async completeExecution(executionId: string): Promise<void> {
-  const result = await this.pool.query(
-    `UPDATE workflow_executions
-     SET status = 'COMPLETED',
-         updated_at = NOW()
-     WHERE id = $1`,
-    [executionId]
-  );
+    const result = await this.pool.query(
+      `UPDATE workflow_executions
+       SET status = 'COMPLETED',
+           updated_at = NOW()
+       WHERE id = $1
+         AND status = 'RUNNING'`,
+      [executionId]
+    );
 
-  if (result.rowCount !== 1) {
-    throw new Error(`Execution ${executionId} not found`);
+    if (result.rowCount !== 1) {
+      throw new Error(
+        `Execution ${executionId} not found or cannot transition to COMPLETED`
+      );
+    }
   }
- }
+
 }
