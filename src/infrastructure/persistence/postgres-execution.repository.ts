@@ -209,6 +209,61 @@ export class PostgresExecutionRepository
     }
   }
 
+  async cancelExecution(executionId: string): Promise<void> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      // Lock the workflow row before checking its lifecycle state.
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(`Execution ${executionId} not found`);
+      }
+
+      const status = executionResult.rows[0].status;
+
+      if (status !== 'PENDING' && status !== 'RUNNING') {
+        throw new Error(
+          `Cannot cancel execution with status ${status}`
+        );
+      }
+
+      // Cancel every active step belonging to this execution.
+      await client.query(
+        `UPDATE step_executions
+         SET status = 'CANCELLED',
+             completed_at = NOW()
+         WHERE execution_id = $1
+           AND status IN ('PENDING', 'RUNNING')`,
+        [executionId]
+      );
+
+      // Cancel the workflow itself.
+      await client.query(
+        `UPDATE workflow_executions
+         SET status = 'CANCELLED',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [executionId]
+      );
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async findStepExecutions(
     executionId: string
   ): Promise<StepExecution[]> {
