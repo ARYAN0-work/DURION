@@ -1,3 +1,4 @@
+import { cloneExecutionContext } from '../execution-context.js';
 import type { StepExecution } from '../execution.types.js';
 import type { Clock } from '../../clock.js';
 
@@ -33,7 +34,7 @@ export class StepExecutionEntity {
     this.stepId = props.stepId;
     this.stepName = props.stepName;
     this.retryCount = props.retryCount;
-    this._input = { ...props.input };
+    this._input = cloneExecutionContext(props.input);
   }
 
   get status(): StepExecution['status'] {
@@ -41,11 +42,11 @@ export class StepExecutionEntity {
   }
 
   get input(): Record<string, unknown> {
-    return { ...this._input };
+    return cloneExecutionContext(this._input);
   }
 
   get output(): Record<string, unknown> | undefined {
-    return this._output ? { ...this._output } : undefined;
+    return this._output ? cloneExecutionContext(this._output) : undefined;
   }
 
   get error(): string | undefined {
@@ -75,7 +76,7 @@ export class StepExecutionEntity {
     }
 
     this._status = 'COMPLETED';
-    this._output = { ...output };
+    this._output = cloneExecutionContext(output);
     this._completedAt = this.clock.now();
   }
 
