@@ -173,8 +173,6 @@ export class WorkflowRunner {
 
       const nextStep = execution.currentStep + 1;
 
-      execution.advanceStep(nextStep, updatedContext);
-
       await this.repository.completeStep(
         stepExecution.toSnapshot() as Extract<
           StepExecution,
@@ -183,6 +181,9 @@ export class WorkflowRunner {
         nextStep,
         updatedContext,
       );
+
+      // Advance the in-memory checkpoint only after persistence succeeds.
+      execution.advanceStep(nextStep, updatedContext);
 
       context = updatedContext;
     }
