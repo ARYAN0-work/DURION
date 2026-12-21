@@ -100,6 +100,17 @@ export class WorkflowExecution {
     this.touch();
   }
 
+  cancel(): void {
+  if (this._status !== 'PENDING' && this._status !== 'RUNNING') {
+    throw new Error(
+      `Cannot cancel execution with status ${this._status}`,
+    );
+  }
+
+  this._status = 'CANCELLED';
+  this.touch();
+ }
+
   advanceStep(
     nextStep: number,
     updatedContext: Record<string, unknown>,
