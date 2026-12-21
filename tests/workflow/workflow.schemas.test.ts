@@ -120,4 +120,112 @@ describe('workflowDefinitionSchema', () => {
 
   expect(result.success).toBe(false);
   });
+
+  it('should accept valid step dependencies', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [
+        { ...validWorkflow.steps[0] },
+        {
+          ...validWorkflow.steps[1],
+          dependsOn: ['create-user'],
+        },
+      ],
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('should reject unknown dependencies', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [
+        {
+          ...validWorkflow.steps[0],
+          dependsOn: ['unknown-step'],
+        },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject self dependencies', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [
+        {
+          ...validWorkflow.steps[0],
+          dependsOn: ['create-user'],
+        },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject duplicate dependencies', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [
+        validWorkflow.steps[0],
+        {
+          ...validWorkflow.steps[1],
+          dependsOn: ['create-user', 'create-user'],
+        },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject circular dependencies', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      id: 'circular-workflow',
+      name: 'Circular Workflow',
+      steps: [
+        {
+          id: 'A',
+          name: 'Step A',
+          dependsOn: ['C'],
+          execute: async (context: Record<string, unknown>) => context,
+        },
+        {
+          id: 'B',
+          name: 'Step B',
+          dependsOn: ['A'],
+          execute: async (context: Record<string, unknown>) => context,
+        },
+        {
+          id: 'C',
+          name: 'Step C',
+          dependsOn: ['B'],
+          execute: async (context: Record<string, unknown>) => context,
+        },
+      ],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('should accept independent steps', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      id: 'parallel-workflow',
+      name: 'Parallel Workflow',
+      steps: [
+        {
+          id: 'A',
+          name: 'Step A',
+          execute: async (context: Record<string, unknown>) => context,
+        },
+        {
+          id: 'B',
+          name: 'Step B',
+          execute: async (context: Record<string, unknown>) => context,
+        },
+      ],
+    });
+
+    expect(result.success).toBe(true);
+  });
 });
