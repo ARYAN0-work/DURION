@@ -1,4 +1,3 @@
-
 import type { Clock } from '../../domain/clock.js';
 import type { IdGenerator } from '../ports/id-generator.js';
 
@@ -8,14 +7,18 @@ import type {
 
 import type {
   StepExecution,
-} from '../../domain/execution/execution.types.js'
+} from '../../domain/execution/execution.types.js';
 
 import { WorkflowExecution } from '../../domain/execution/entities/workflow-execution.js';
-import { StepExecutionEntity } from '../../domain/execution/entities/step-execution.js'
+import { StepExecutionEntity } from '../../domain/execution/entities/step-execution.js';
 
 import type {
   ExecutionRepository,
 } from '../ports/execution.repository.js';
+
+export interface WorkflowExecutionOptions {
+  readonly signal?: AbortSignal;
+}
 
 export type WorkflowExecutionResult<
   TContext extends Record<string, unknown>
@@ -33,6 +36,12 @@ export type WorkflowExecutionResult<
       readonly context: TContext;
       readonly failedStepId: string;
       readonly error: unknown;
+    }
+  | {
+      readonly executionId: string;
+      readonly workflowId: string;
+      readonly status: 'CANCELLED';
+      readonly context: TContext;
     };
 
 export class WorkflowRunner {
@@ -45,14 +54,13 @@ export class WorkflowRunner {
   async execute<TContext extends Record<string, unknown>>(
     workflow: WorkflowDefinition<TContext>,
     initialContext: TContext,
+    options: WorkflowExecutionOptions = {},
   ): Promise<WorkflowExecutionResult<TContext>> {
-
     const executionId = this.idGenerator.generate();
     let context = initialContext;
 
     const now = this.clock.now();
 
-    // Create and start workflow execution.
     const execution = new WorkflowExecution({
       id: executionId,
       workflowId: workflow.id,
@@ -69,8 +77,25 @@ export class WorkflowRunner {
       execution.toSnapshot(),
     );
 
-    // Execute workflow steps sequentially.
+    const cancelExecution = async (): Promise<
+      WorkflowExecutionResult<TContext>
+    > => {
+      execution.cancel();
+
+      await this.repository.cancelExecution(executionId);
+
+      return {
+        executionId,
+        workflowId: workflow.id,
+        status: 'CANCELLED',
+        context,
+      };
+    };
+
     for (const step of workflow.steps) {
+      if (options.signal?.aborted) {
+        return cancelExecution();
+      }
 
       const stepExecution = new StepExecutionEntity({
         id: this.idGenerator.generate(),
@@ -85,6 +110,10 @@ export class WorkflowRunner {
         stepExecution.toSnapshot(),
       );
 
+      if (options.signal?.aborted) {
+        return cancelExecution();
+      }
+
       stepExecution.start();
 
       await this.repository.markStepRunning(
@@ -93,11 +122,27 @@ export class WorkflowRunner {
         context,
       );
 
+      if (options.signal?.aborted) {
+        return cancelExecution();
+      }
+
       let updatedContext: TContext;
 
       try {
-        updatedContext = await step.execute(context);
+        updatedContext = await step.execute(
+          context,
+          options.signal,
+        );
+
+        // A step may resolve even after its signal was aborted.
+        // Never persist its result after cancellation was requested.
+        if (options.signal?.aborted) {
+          return cancelExecution();
+        }
       } catch (error) {
+        if (options.signal?.aborted) {
+          return cancelExecution();
+        }
 
         const errorMessage =
           error instanceof Error ? error.message : String(error);
@@ -137,6 +182,10 @@ export class WorkflowRunner {
       );
 
       context = updatedContext;
+    }
+
+    if (options.signal?.aborted) {
+      return cancelExecution();
     }
 
     execution.complete();
