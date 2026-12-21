@@ -145,6 +145,95 @@ describe('StepExecutionEntity', () => {
     }
   });
 
+  it('should cancel a PENDING step', () => {
+    const step = createStep();
+
+    step.cancel();
+
+    expect(step.status).toBe('CANCELLED');
+    expect(step.startedAt).toBeUndefined();
+    expect(step.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('should cancel a RUNNING step', () => {
+    const step = createStep();
+
+    step.start();
+    const startedAt = step.startedAt;
+
+    step.cancel();
+
+    expect(step.status).toBe('CANCELLED');
+    expect(step.startedAt).toEqual(startedAt);
+    expect(step.completedAt).toBeInstanceOf(Date);
+  });
+
+  it('should return a CANCELLED snapshot', () => {
+    const step = createStep();
+
+    step.start();
+    step.cancel();
+
+    const snapshot = step.toSnapshot();
+
+    expect(snapshot.status).toBe('CANCELLED');
+
+    if (snapshot.status === 'CANCELLED') {
+      expect(snapshot.startedAt).toBeInstanceOf(Date);
+      expect(snapshot.completedAt).toBeInstanceOf(Date);
+    }
+  });
+
+  it('should not cancel a completed step', () => {
+    const step = createStep();
+
+    step.start();
+    step.complete({ result: 'success' });
+
+    expect(() => step.cancel()).toThrow();
+  });
+
+  it('should not cancel a failed step', () => {
+    const step = createStep();
+
+    step.start();
+    step.fail('Something failed');
+
+    expect(() => step.cancel()).toThrow();
+  });
+
+  it('should not cancel an already cancelled step', () => {
+    const step = createStep();
+
+    step.cancel();
+
+    expect(() => step.cancel()).toThrow();
+  });
+
+  it('should not restart a cancelled step', () => {
+    const step = createStep();
+
+    step.cancel();
+
+    expect(() => step.start()).toThrow();
+  });
+
+  it('should not complete a cancelled step', () => {
+    const step = createStep();
+
+    step.cancel();
+
+    expect(() => step.complete({ result: 'success' })).toThrow();
+  });
+
+  it('should not fail a cancelled step', () => {
+    const step = createStep();
+
+    step.cancel();
+
+    expect(() => step.fail('Something failed')).toThrow();
+  });
+
   it('should protect its input from external mutation', () => {
     const step = createStep();
 
