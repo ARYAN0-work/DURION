@@ -203,4 +203,123 @@ describe('WorkflowRunner', () => {
 
   expect(failStepCalled).toBe(false);
   });
+
+  it('should cancel execution while a step is running', async () => {
+    const controller = new AbortController();
+    const repository = createMockRepository();
+
+    let cancelExecutionCalled = false;
+    repository.cancelExecution = async () => {
+      cancelExecutionCalled = true;
+    };
+
+    let notifyStepStarted!: () => void;
+
+    const stepStarted = new Promise<void>((resolve) => {
+      notifyStepStarted = resolve;
+    });
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'cancellable-workflow',
+      'Cancellable Workflow',
+      [
+        {
+          id: 'long-running-step',
+          name: 'Long Running Step',
+
+          async execute(_context, signal) {
+            notifyStepStarted();
+
+            return new Promise<UserContext>((_resolve, reject) => {
+              signal?.addEventListener(
+                'abort',
+                () => reject(signal.reason),
+                { once: true },
+              );
+            });
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const executionPromise = runner.execute(
+      workflow,
+      {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      },
+      { signal: controller.signal },
+    );
+
+    await stepStarted;
+    controller.abort();
+
+    const result = await executionPromise;
+
+    expect(result.status).toBe('CANCELLED');
+    expect(cancelExecutionCalled).toBe(true);
+  });
+
+  it('should not start subsequent steps after cancellation', async () => {
+    const controller = new AbortController();
+    const repository = createMockRepository();
+
+    let cancelExecutionCalled = false;
+    let secondStepExecuted = false;
+
+    repository.cancelExecution = async () => {
+      cancelExecutionCalled = true;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'cancellable-workflow',
+      'Cancellable Workflow',
+      [
+        {
+          id: 'first-step',
+          name: 'First Step',
+
+          async execute(context) {
+            controller.abort();
+            return context;
+          },
+        },
+        {
+          id: 'second-step',
+          name: 'Second Step',
+
+          async execute(context) {
+            secondStepExecuted = true;
+            return context;
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(
+      workflow,
+      {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      },
+      { signal: controller.signal },
+    );
+
+    expect(result.status).toBe('CANCELLED');
+    expect(secondStepExecuted).toBe(false);
+    expect(cancelExecutionCalled).toBe(true);
+  });
+
 });
