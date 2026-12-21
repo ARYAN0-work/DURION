@@ -446,4 +446,129 @@ describe('WorkflowRunner', () => {
     expect(cancelExecutionCalled).toBe(false);
   });
 
+
+  it('should isolate initial context from external mutations', async () => {
+    interface NestedContext extends Record<string, unknown> {
+      user: { name: string };
+    }
+
+    let notifyStepStarted!: () => void;
+    let allowStepToContinue!: () => void;
+
+    const stepStarted = new Promise<void>((resolve) => {
+      notifyStepStarted = resolve;
+    });
+
+    const stepGate = new Promise<void>((resolve) => {
+      allowStepToContinue = resolve;
+    });
+
+    const workflow = new WorkflowDefinition<NestedContext>(
+      'context-isolation',
+      'Context Isolation',
+      [{
+        id: 'read-user',
+        name: 'Read User',
+        async execute(context) {
+          notifyStepStarted();
+          await stepGate;
+          return context;
+        },
+      }],
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const initialContext: NestedContext = {
+      user: { name: 'Aryan' },
+    };
+
+    const executionPromise = runner.execute(workflow, initialContext);
+
+    await stepStarted;
+    initialContext.user.name = 'Modified';
+    allowStepToContinue();
+
+    const result = await executionPromise;
+
+    expect(result.status).toBe('COMPLETED');
+    expect(result.context.user.name).toBe('Aryan');
+  });
+
+  it('should prevent failed step mutations from leaking into committed context', async () => {
+    interface NestedContext extends Record<string, unknown> {
+      user: { name: string };
+    }
+
+    const workflow = new WorkflowDefinition<NestedContext>(
+      'failed-mutation-workflow',
+      'Failed Mutation Workflow',
+      [{
+        id: 'mutate-user',
+        name: 'Mutate User',
+        async execute(context) {
+          context.user.name = 'Modified';
+          throw new Error('Step failed');
+        },
+      }],
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(workflow, {
+      user: { name: 'Aryan' },
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(result.context.user.name).toBe('Aryan');
+  });
+
+  it('should isolate context across concurrent workflow executions', async () => {
+    interface NestedContext extends Record<string, unknown> {
+      user: { visits: number };
+    }
+
+    const workflow = new WorkflowDefinition<NestedContext>(
+      'concurrent-context-workflow',
+      'Concurrent Context Workflow',
+      [{
+        id: 'increment-visits',
+        name: 'Increment Visits',
+        async execute(context) {
+          context.user.visits += 1;
+          return context;
+        },
+      }],
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const initialContext: NestedContext = {
+      user: { visits: 0 },
+    };
+
+    const [firstResult, secondResult] = await Promise.all([
+      runner.execute(workflow, initialContext),
+      runner.execute(workflow, initialContext),
+    ]);
+
+    expect(firstResult.status).toBe('COMPLETED');
+    expect(secondResult.status).toBe('COMPLETED');
+    expect(firstResult.context.user.visits).toBe(1);
+    expect(secondResult.context.user.visits).toBe(1);
+    expect(initialContext.user.visits).toBe(0);
+  });
+
 });
