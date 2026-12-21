@@ -41,4 +41,10 @@ export type StepExecution =
       error: string;
       startedAt?: Date;
       completedAt?: Date;
+    })
+  | (StepExecutionBase & {
+      status: 'CANCELLED';
+      input: Record<string, unknown>;
+      startedAt?: Date;
+      completedAt: Date;
     });
