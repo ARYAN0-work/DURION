@@ -11,6 +11,11 @@ export interface WorkflowStep<
   readonly id: string;
   readonly name: string;
 
+  /**
+   * IDs of steps that must complete before this step can execute.
+   */
+  readonly dependsOn?: readonly string[];
+
   execute(
     context: TContext,
     signal?: AbortSignal
