@@ -11,7 +11,10 @@ export interface WorkflowStep<
   readonly id: string;
   readonly name: string;
 
-  execute(context: TContext): Promise<TContext>;
+  execute(
+    context: TContext,
+    signal?: AbortSignal
+  ): Promise<TContext>;
 }
 
 export interface WorkflowDefinition<
