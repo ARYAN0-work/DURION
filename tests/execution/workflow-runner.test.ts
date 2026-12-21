@@ -204,6 +204,62 @@ describe('WorkflowRunner', () => {
   expect(failStepCalled).toBe(false);
   });
 
+  it('should not advance the workflow after checkpoint persistence fails', async () => {
+    const repository = createMockRepository();
+
+    let completeExecutionCalled = false;
+    let secondStepExecuted = false;
+
+    repository.completeStep = async () => {
+      throw new Error('Checkpoint transaction failed');
+    };
+
+    repository.completeExecution = async () => {
+      completeExecutionCalled = true;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'checkpoint-failure-workflow',
+      'Checkpoint Failure Workflow',
+      [
+        {
+          id: 'first-step',
+          name: 'First Step',
+          async execute(context) {
+            return {
+              ...context,
+              userId: 'user-123',
+            };
+          },
+        },
+        {
+          id: 'second-step',
+          name: 'Second Step',
+          async execute(context) {
+            secondStepExecuted = true;
+            return context;
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    await expect(
+      runner.execute(workflow, {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      }),
+    ).rejects.toThrow('Checkpoint transaction failed');
+
+    expect(secondStepExecuted).toBe(false);
+    expect(completeExecutionCalled).toBe(false);
+  });
+
   it('should cancel execution while a step is running', async () => {
     const controller = new AbortController();
     const repository = createMockRepository();
