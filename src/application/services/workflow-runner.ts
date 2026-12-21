@@ -12,6 +12,7 @@ import type {
 
 import { WorkflowExecution } from '../../domain/execution/entities/workflow-execution.js';
 import { StepExecutionEntity } from '../../domain/execution/entities/step-execution.js';
+import { WorkflowScheduler } from './workflow-scheduler.js';
 
 import type {
   ExecutionRepository,
@@ -50,6 +51,7 @@ export class WorkflowRunner {
     private readonly repository: ExecutionRepository,
     private readonly clock: Clock,
     private readonly idGenerator: IdGenerator,
+    private readonly scheduler: WorkflowScheduler = new WorkflowScheduler(),
   ) {}
 
   async execute<TContext extends Record<string, unknown>>(
@@ -93,9 +95,25 @@ export class WorkflowRunner {
       };
     };
 
-    for (const step of workflow.steps) {
+    const completedStepIds = new Set<string>();
+
+    while (completedStepIds.size < workflow.steps.length) {
       if (options.signal?.aborted) {
         return cancelExecution();
+      }
+
+      const readySteps = this.scheduler.getReadySteps(
+        workflow.steps,
+        completedStepIds,
+      );
+
+      const step = readySteps[0];
+
+      if (!step) {
+        throw new Error(
+          'Workflow scheduler could not find an eligible step. ' +
+          'The workflow may contain unresolved dependencies.',
+        );
       }
 
       const stepExecution = new StepExecutionEntity({
@@ -182,10 +200,11 @@ export class WorkflowRunner {
         updatedContext,
       );
 
-      // Advance the in-memory checkpoint only after persistence succeeds.
+      // Update in-memory state only after persistence succeeds.
       execution.advanceStep(nextStep, updatedContext);
 
       context = updatedContext;
+      completedStepIds.add(step.id);
     }
 
     if (options.signal?.aborted) {
