@@ -322,4 +322,128 @@ describe('WorkflowRunner', () => {
     expect(cancelExecutionCalled).toBe(true);
   });
 
+
+  it('should persist cancellation when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const repository = createMockRepository();
+
+    let createExecutionCalled = false;
+    let cancelExecutionCalled = false;
+    let stepExecuted = false;
+
+    repository.createExecution = async () => {
+      createExecutionCalled = true;
+    };
+
+    repository.cancelExecution = async () => {
+      cancelExecutionCalled = true;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'pre-cancelled-workflow',
+      'Pre-cancelled Workflow',
+      [
+        {
+          id: 'first-step',
+          name: 'First Step',
+
+          async execute(context) {
+            stepExecuted = true;
+            return context;
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(
+      workflow,
+      {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      },
+      { signal: controller.signal },
+    );
+
+    expect(result.status).toBe('CANCELLED');
+    expect(createExecutionCalled).toBe(true);
+    expect(cancelExecutionCalled).toBe(true);
+    expect(stepExecuted).toBe(false);
+  });
+
+
+  it('should preserve completion when cancellation arrives during final persistence', async () => {
+    const controller = new AbortController();
+    const repository = createMockRepository();
+
+    let cancelExecutionCalled = false;
+
+    repository.cancelExecution = async () => {
+      cancelExecutionCalled = true;
+    };
+
+    let notifyCompletionStarted!: () => void;
+    let allowCompletion!: () => void;
+
+    const completionStarted = new Promise<void>((resolve) => {
+      notifyCompletionStarted = resolve;
+    });
+
+    const completionGate = new Promise<void>((resolve) => {
+      allowCompletion = resolve;
+    });
+
+    repository.completeExecution = async () => {
+      notifyCompletionStarted();
+      await completionGate;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'completion-race-workflow',
+      'Completion Race Workflow',
+      [
+        {
+          id: 'final-step',
+          name: 'Final Step',
+
+          async execute(context) {
+            return context;
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const executionPromise = runner.execute(
+      workflow,
+      {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      },
+      { signal: controller.signal },
+    );
+
+    await completionStarted;
+
+    controller.abort();
+    allowCompletion();
+
+    const result = await executionPromise;
+
+    expect(result.status).toBe('COMPLETED');
+    expect(cancelExecutionCalled).toBe(false);
+  });
+
 });
