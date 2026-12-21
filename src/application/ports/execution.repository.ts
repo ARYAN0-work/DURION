@@ -26,6 +26,8 @@ export interface ExecutionRepository {
 
   completeExecution(executionId: string): Promise<void>;
 
+  cancelExecution(executionId: string): Promise<void>;
+
   failStep(
     executionId: string,
     stepId: string,
