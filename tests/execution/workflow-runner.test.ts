@@ -627,4 +627,145 @@ describe('WorkflowRunner', () => {
     expect(initialContext.user.visits).toBe(0);
   });
 
+
+  it('should execute dependencies even when they appear later in the definition', async () => {
+    const executedSteps: string[] = [];
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'out-of-order-dependencies',
+      'Out of Order Dependencies',
+      [
+        {
+          id: 'create-user',
+          name: 'Create User',
+          dependsOn: ['validate-user'],
+          async execute(context) {
+            executedSteps.push('create-user');
+            return { ...context, userId: 'user-123' };
+          },
+        },
+        {
+          id: 'validate-user',
+          name: 'Validate User',
+          dependsOn: [],
+          async execute(context) {
+            executedSteps.push('validate-user');
+            return { ...context, isValid: true };
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(executedSteps).toEqual([
+      'validate-user',
+      'create-user',
+    ]);
+    expect(result.context.isValid).toBe(true);
+    expect(result.context.userId).toBe('user-123');
+  });
+
+  it('should execute independent root steps', async () => {
+    const executedSteps: string[] = [];
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'independent-roots',
+      'Independent Root Steps',
+      [
+        {
+          id: 'first',
+          name: 'First',
+          dependsOn: [],
+          async execute(context) {
+            executedSteps.push('first');
+            return { ...context, isValid: true };
+          },
+        },
+        {
+          id: 'second',
+          name: 'Second',
+          dependsOn: [],
+          async execute(context) {
+            executedSteps.push('second');
+            return { ...context, userId: 'user-123' };
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(executedSteps).toEqual(['first', 'second']);
+    expect(result.context.isValid).toBe(true);
+    expect(result.context.userId).toBe('user-123');
+  });
+
+  it('should not execute dependent steps after a dependency fails', async () => {
+    let dependentStepExecuted = false;
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'failed-dependency',
+      'Failed Dependency',
+      [
+        {
+          id: 'validate',
+          name: 'Validate',
+          dependsOn: [],
+          async execute() {
+            throw new Error('Validation failed');
+          },
+        },
+        {
+          id: 'create',
+          name: 'Create',
+          dependsOn: ['validate'],
+          async execute(context) {
+            dependentStepExecuted = true;
+            return context;
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+
+    if (result.status === 'FAILED') {
+      expect(result.failedStepId).toBe('validate');
+    }
+
+    expect(dependentStepExecuted).toBe(false);
+  });
+
 });
