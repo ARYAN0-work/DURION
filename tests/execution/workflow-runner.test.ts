@@ -768,4 +768,103 @@ describe('WorkflowRunner', () => {
     expect(dependentStepExecuted).toBe(false);
   });
 
+
+  it('should persist checkpoints in dependency execution order', async () => {
+    const repository = createMockRepository();
+
+    const checkpoints: Array<{
+      stepId: string;
+      nextStep: number;
+      context: Record<string, unknown>;
+    }> = [];
+
+    repository.completeStep = async (
+      step,
+      nextStep,
+      updatedContext,
+    ) => {
+      checkpoints.push({
+        stepId: step.stepId,
+        nextStep,
+        context: updatedContext,
+      });
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'checkpoint-dag',
+      'Checkpoint DAG',
+      [
+        {
+          id: 'create-user',
+          name: 'Create User',
+          dependsOn: ['validate-user'],
+          async execute(context) {
+            return {
+              ...context,
+              userId: 'user-123',
+            };
+          },
+        },
+        {
+          id: 'validate-user',
+          name: 'Validate User',
+          dependsOn: [],
+          async execute(context) {
+            return {
+              ...context,
+              isValid: true,
+            };
+          },
+        },
+        {
+          id: 'send-email',
+          name: 'Send Email',
+          dependsOn: ['create-user'],
+          async execute(context) {
+            return {
+              ...context,
+              emailSent: true,
+            };
+          },
+        },
+      ],
+    );
+
+    const runner = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    );
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+
+    expect(
+      checkpoints.map((checkpoint) => ({
+        stepId: checkpoint.stepId,
+        nextStep: checkpoint.nextStep,
+      })),
+    ).toEqual([
+      { stepId: 'validate-user', nextStep: 1 },
+      { stepId: 'create-user', nextStep: 2 },
+      { stepId: 'send-email', nextStep: 3 },
+    ]);
+
+    expect(checkpoints[0].context.isValid).toBe(true);
+    expect(checkpoints[1].context.userId).toBe('user-123');
+    expect(checkpoints[2].context.emailSent).toBe(true);
+
+    expect(result.context).toEqual({
+      name: 'Aryan',
+      email: 'aryan@example.com',
+      isValid: true,
+      userId: 'user-123',
+      emailSent: true,
+    });
+  });
+
 });
