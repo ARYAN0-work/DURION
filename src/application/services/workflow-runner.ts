@@ -1,3 +1,4 @@
+import { cloneExecutionContext } from '../../domain/execution/execution-context.js';
 import type { Clock } from '../../domain/clock.js';
 import type { IdGenerator } from '../ports/id-generator.js';
 
@@ -57,7 +58,7 @@ export class WorkflowRunner {
     options: WorkflowExecutionOptions = {},
   ): Promise<WorkflowExecutionResult<TContext>> {
     const executionId = this.idGenerator.generate();
-    let context = initialContext;
+    let context = cloneExecutionContext(initialContext);
 
     const now = this.clock.now();
 
