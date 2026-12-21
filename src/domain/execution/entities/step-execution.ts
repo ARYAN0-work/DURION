@@ -89,6 +89,15 @@ export class StepExecutionEntity {
     this._completedAt = this.clock.now();
   }
 
+  cancel(): void {
+    if (this._status !== 'PENDING' && this._status !== 'RUNNING') {
+      throw new Error('Only pending or running steps can be cancelled');
+    }
+
+    this._status = 'CANCELLED';
+    this._completedAt = this.clock.now();
+  }
+
   toSnapshot(): StepExecution {
     const base = {
       id: this.id,
@@ -129,6 +138,14 @@ export class StepExecutionEntity {
           error: this._error!,
           startedAt: this.startedAt,
           completedAt: this.completedAt,
+        };
+
+      case 'CANCELLED':
+        return {
+          ...base,
+          status: 'CANCELLED',
+          startedAt: this.startedAt,
+          completedAt: this.completedAt!,
         };
     }
   }
