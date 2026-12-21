@@ -2,7 +2,8 @@ export type WorkflowStatus =
   | 'PENDING'
   | 'RUNNING'
   | 'COMPLETED'
-  | 'FAILED';
+  | 'FAILED'
+  | 'CANCELLED';
 
 export interface WorkflowStep<
   TContext extends Record<string, unknown> = Record<string, unknown>
