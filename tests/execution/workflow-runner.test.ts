@@ -36,6 +36,7 @@ function createMockRepository(): ExecutionRepository {
     async markStepRunning() {},
     async completeStep() {},
     async completeExecution() {},
+    async cancelExecution() {},
     async failStep() {},
     async findStepExecutions() {
       return [];
