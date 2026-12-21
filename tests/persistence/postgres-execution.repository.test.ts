@@ -149,4 +149,158 @@ describe('PostgresExecutionRepository', () => {
     created: true,
   });
 });
+
+  it('cancels a running workflow and only its active steps', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'cancellation-test',
+      status: 'RUNNING',
+      currentStep: 1,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'pending-step',
+      stepName: 'Pending Step',
+      status: 'PENDING',
+      input: {},
+      retryCount: 0,
+    });
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'running-step',
+      stepName: 'Running Step',
+      status: 'RUNNING',
+      input: {},
+      retryCount: 0,
+      startedAt: new Date(),
+    });
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'completed-step',
+      stepName: 'Completed Step',
+      status: 'COMPLETED',
+      input: {},
+      output: { success: true },
+      retryCount: 0,
+      startedAt: new Date(),
+      completedAt: new Date(),
+    });
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'failed-step',
+      stepName: 'Failed Step',
+      status: 'FAILED',
+      input: {},
+      error: 'Expected test failure',
+      retryCount: 0,
+      startedAt: new Date(),
+      completedAt: new Date(),
+    });
+
+    try {
+      await repository.cancelExecution(id);
+
+      const savedExecution = await repository.findExecutionById(id);
+      const steps = await repository.findStepExecutions(id);
+
+      expect(savedExecution?.status).toBe('CANCELLED');
+
+      expect(
+        steps.find((step) => step.stepId === 'pending-step')?.status
+      ).toBe('CANCELLED');
+
+      expect(
+        steps.find((step) => step.stepId === 'running-step')?.status
+      ).toBe('CANCELLED');
+
+      expect(
+        steps.find((step) => step.stepId === 'completed-step')?.status
+      ).toBe('COMPLETED');
+
+      expect(
+        steps.find((step) => step.stepId === 'failed-step')?.status
+      ).toBe('FAILED');
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('cancels a pending workflow', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'pending-cancellation-test',
+      status: 'PENDING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    try {
+      await repository.cancelExecution(id);
+
+      const savedExecution = await repository.findExecutionById(id);
+
+      expect(savedExecution?.status).toBe('CANCELLED');
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('rejects cancellation of a completed workflow', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'terminal-cancellation-test',
+      status: 'COMPLETED',
+      currentStep: 1,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    try {
+      await expect(
+        repository.cancelExecution(id)
+      ).rejects.toThrow('Cannot cancel execution with status COMPLETED');
+
+      const savedExecution = await repository.findExecutionById(id);
+
+      expect(savedExecution?.status).toBe('COMPLETED');
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
 });
