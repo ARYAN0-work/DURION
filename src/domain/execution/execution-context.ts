@@ -1,11 +1,121 @@
 /**
- * Creates an independent copy of workflow execution data.
+ * JSON-compatible values supported by workflow execution contexts.
  *
- * Execution contexts are expected to contain JSON-compatible values
- * because they are persisted through PostgreSQL JSONB.
+ * Contexts are persisted through PostgreSQL JSONB, so values must
+ * survive JSON serialization without losing information.
+ */
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | JsonValue[]
+  | { [key: string]: JsonValue };
+
+/**
+ * Checks whether a value can safely be represented as JSON.
+ *
+ * Rejects:
+ * - undefined, bigint, symbol and function values
+ * - NaN and Infinity
+ * - Date, Map, Set and other non-plain objects
+ * - circular references
+ * - sparse arrays
+ */
+function validateJsonValue(
+  value: unknown,
+  path: string,
+  ancestors: WeakSet<object>,
+): asserts value is JsonValue {
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean'
+  ) {
+    return;
+  }
+
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError(`Invalid JSON value at ${path}: number must be finite`);
+    }
+
+    return;
+  }
+
+  if (typeof value !== 'object') {
+    throw new TypeError(`Invalid JSON value at ${path}: unsupported type`);
+  }
+
+  if (ancestors.has(value)) {
+    throw new TypeError(`Invalid JSON value at ${path}: circular reference`);
+  }
+
+  ancestors.add(value);
+
+  try {
+    if (Array.isArray(value)) {
+      if (Object.keys(value).length !== value.length) {
+        throw new TypeError(`Invalid JSON value at ${path}: sparse or extended array`);
+      }
+
+      for (let index = 0; index < value.length; index++) {
+        if (!(index in value)) {
+          throw new TypeError(`Invalid JSON value at ${path}[${index}]: sparse array`);
+        }
+
+        validateJsonValue(
+          value[index],
+          `${path}[${index}]`,
+          ancestors,
+        );
+      }
+
+      if (Object.getOwnPropertySymbols(value).length > 0) {
+        throw new TypeError(`Invalid JSON value at ${path}: symbol keys are not supported`);
+      }
+
+      return;
+    }
+
+    const prototype = Object.getPrototypeOf(value);
+
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new TypeError(`Invalid JSON value at ${path}: expected a plain object`);
+    }
+
+    if (Object.getOwnPropertySymbols(value).length > 0) {
+      throw new TypeError(`Invalid JSON value at ${path}: symbol keys are not supported`);
+    }
+
+    for (const key of Object.keys(value)) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+
+      if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
+        throw new TypeError(`Invalid JSON value at ${path}.${key}: expected a data property`);
+      }
+
+      validateJsonValue(
+        descriptor.value,
+        `${path}.${key}`,
+        ancestors,
+      );
+    }
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+/**
+ * Validates and creates an independent copy of workflow execution data.
+ *
+ * Workflow contexts must contain JSON-compatible values because they
+ * are persisted through PostgreSQL JSONB.
  */
 export function cloneExecutionContext<
   TContext extends Record<string, unknown>
 >(context: TContext): TContext {
+  validateJsonValue(context, 'context', new WeakSet());
+
   return structuredClone(context);
 }
