@@ -121,4 +121,89 @@ describe('WorkflowExecution', () => {
       execution.advanceStep(1, { result: 'success' }),
     ).toThrow();
   });
+
+  it('should cancel an execution from PENDING', () => {
+  const execution = createExecution();
+
+  execution.cancel();
+
+  expect(execution.status).toBe('CANCELLED');
+});
+
+it('should cancel an execution from RUNNING', () => {
+  const execution = createExecution();
+
+  execution.start();
+  execution.cancel();
+
+  expect(execution.status).toBe('CANCELLED');
+});
+
+it('should update updatedAt when cancelled', () => {
+  const execution = createExecution();
+
+  execution.cancel();
+
+  expect(execution.updatedAt).toEqual(fixedTime);
+});
+
+it('should not cancel a completed execution', () => {
+  const execution = createExecution();
+
+  execution.start();
+  execution.complete();
+
+  expect(() => execution.cancel()).toThrow();
+});
+
+it('should not cancel a failed execution', () => {
+  const execution = createExecution();
+
+  execution.start();
+  execution.fail();
+
+  expect(() => execution.cancel()).toThrow();
+});
+
+it('should not cancel an already cancelled execution', () => {
+  const execution = createExecution();
+
+  execution.cancel();
+
+  expect(() => execution.cancel()).toThrow();
+});
+
+it('should not start a cancelled execution', () => {
+  const execution = createExecution();
+
+  execution.cancel();
+
+  expect(() => execution.start()).toThrow();
+});
+
+ it('should not complete a cancelled execution', () => {
+     const execution = createExecution();
+   
+     execution.cancel();
+   
+     expect(() => execution.complete()).toThrow();
+   });
+   
+   it('should not fail a cancelled execution', () => {
+     const execution = createExecution();
+   
+     execution.cancel();
+   
+     expect(() => execution.fail()).toThrow();
+   });
+   
+   it('should not advance a cancelled execution', () => {
+     const execution = createExecution();
+   
+     execution.cancel();
+   
+     expect(() =>
+       execution.advanceStep(1, { result: 'success' }),
+     ).toThrow();
+  });
 });
