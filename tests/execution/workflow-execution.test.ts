@@ -206,4 +206,50 @@ it('should not start a cancelled execution', () => {
        execution.advanceStep(1, { result: 'success' }),
      ).toThrow();
   });
+
+  it('should isolate nested initial context from external mutations', () => {
+    const context = {
+      user: {
+        name: 'Aryan',
+      },
+    };
+
+    const execution = new WorkflowExecution({
+      id: 'execution-1',
+      workflowId: 'workflow-1',
+      status: 'PENDING',
+      currentStep: 0,
+      context,
+      createdAt: fixedTime,
+      updatedAt: fixedTime,
+    }, fakeClock);
+
+    context.user.name = 'Modified';
+
+    expect(execution.context.user).toEqual({
+      name: 'Aryan',
+    });
+  });
+
+  it('should protect nested context through its getter', () => {
+    const execution = createExecution();
+
+    execution.start();
+
+    execution.advanceStep(1, {
+      user: {
+        name: 'Aryan',
+      },
+    });
+
+    const context = execution.context;
+
+    (context.user as Record<string, unknown>).name = 'Modified';
+
+    expect(execution.context.user).toEqual({
+      name: 'Aryan',
+    });
+  });
+
+
 });
