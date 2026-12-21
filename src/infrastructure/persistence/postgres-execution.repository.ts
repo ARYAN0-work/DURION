@@ -103,17 +103,52 @@ export class PostgresExecutionRepository
     stepId: string,
     input: Record<string, unknown>
   ): Promise<void> {
-    const result = await this.pool.query(
-      `UPDATE step_executions
-       SET status = 'RUNNING',
-           input = $3,
-           started_at = NOW()
-       WHERE execution_id = $1 AND step_id = $2`,
-      [executionId, stepId, JSON.stringify(input)]
-    );
+    const client = await this.pool.connect();
 
-    if (result.rowCount !== 1) {
-      throw new Error(`Step ${stepId} not found`);
+    try {
+      await client.query('BEGIN');
+
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(`Execution ${executionId} not found`);
+      }
+
+      if (executionResult.rows[0].status !== 'RUNNING') {
+        throw new Error(
+          `Cannot start step: execution ${executionId} is not RUNNING`
+        );
+      }
+
+      const stepResult = await client.query(
+        `UPDATE step_executions
+         SET status = 'RUNNING',
+             input = $3,
+             started_at = NOW()
+         WHERE execution_id = $1
+           AND step_id = $2
+           AND status = 'PENDING'`,
+        [executionId, stepId, JSON.stringify(input)]
+      );
+
+      if (stepResult.rowCount !== 1) {
+        throw new Error(
+          `Step ${stepId} not found or cannot transition to RUNNING`
+        );
+      }
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
   }
 
