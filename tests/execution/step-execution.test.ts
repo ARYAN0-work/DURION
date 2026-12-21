@@ -242,4 +242,49 @@ describe('StepExecutionEntity', () => {
 
     expect(step.input.userId).toBe('user-1');
   });
+
+  it('should isolate nested input mutations', () => {
+    const input = {
+      user: {
+        name: 'Aryan',
+      },
+    };
+
+    const step = new StepExecutionEntity({
+      id: 'step-1',
+      executionId: 'execution-1',
+      stepId: 'step-1',
+      stepName: 'Create User',
+      retryCount: 0,
+      input,
+    }, fakeClock);
+
+    input.user.name = 'Modified';
+
+    expect(step.input.user).toEqual({
+      name: 'Aryan',
+    });
+  });
+
+  it('should protect nested output mutations', () => {
+    const step = createStep();
+
+    step.start();
+
+    const output = {
+      user: {
+        name: 'Aryan',
+      },
+    };
+
+    step.complete(output);
+
+    output.user.name = 'Modified';
+
+    expect(step.output?.user).toEqual({
+      name: 'Aryan',
+    });
+  });
+
+
 });
