@@ -1,3 +1,4 @@
+import { cloneExecutionContext } from '../execution-context.js';
 import type { WorkflowStatus } from '../../workflow/workflow.types.js';
 import type { Clock } from '../../clock.js';
 import type {
@@ -45,7 +46,7 @@ export class WorkflowExecution {
 
     this._status = props.status;
     this._currentStep = props.currentStep;
-    this._context = { ...props.context };
+    this._context = cloneExecutionContext(props.context);
 
     this.createdAt = props.createdAt;
     this._updatedAt = props.updatedAt;
@@ -60,7 +61,7 @@ export class WorkflowExecution {
   }
 
   get context(): Record<string, unknown> {
-    return { ...this._context };
+    return cloneExecutionContext(this._context);
   }
 
   get updatedAt(): Date {
@@ -126,7 +127,7 @@ export class WorkflowExecution {
     }
 
     this._currentStep = nextStep;
-    this._context = { ...updatedContext };
+    this._context = cloneExecutionContext(updatedContext);
 
     this.touch();
   }
