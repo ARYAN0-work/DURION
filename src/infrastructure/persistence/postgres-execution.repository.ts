@@ -231,6 +231,64 @@ export class PostgresExecutionRepository
     }
   }
 
+  async recordStepRetry(
+    executionId: string,
+    stepId: string,
+    error: string
+  ): Promise<number> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(`Execution ${executionId} not found`);
+      }
+
+      if (executionResult.rows[0].status !== 'RUNNING') {
+        throw new Error(
+          `Cannot record retry: execution ${executionId} is not RUNNING`
+        );
+      }
+
+      const stepResult = await client.query(
+        `UPDATE step_executions
+         SET retry_count = retry_count + 1,
+             error = $3
+         WHERE execution_id = $1
+           AND step_id = $2
+           AND status = 'RUNNING'
+         RETURNING retry_count`,
+        [executionId, stepId, error]
+      );
+
+      if (stepResult.rowCount !== 1) {
+        throw new Error(
+          `Step ${stepId} not found or cannot record retry`
+        );
+      }
+
+      const retryCount = Number(stepResult.rows[0].retry_count);
+
+      await client.query('COMMIT');
+
+      return retryCount;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async failStep(
     executionId: string,
     stepId: string,
