@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { WorkflowDefinition } from '../../src/domain/workflow/workflow-defnition.js';
 import type { WorkflowStep } from '../../src/domain/workflow/workflow.types.js';
 
 import { WorkflowRunner } from '../../src/application/services/workflow-runner.js';
+import { StepExecutor } from '../../src/application/services/step-executor.js';
 
 import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
 import type { Clock } from '../../src/domain/clock.js';
@@ -45,6 +46,56 @@ function createMockRepository(): ExecutionRepository {
 }
 
 describe('WorkflowRunner', () => {
+  it('should delegate step execution to the injected StepExecutor', async () => {
+    const stepExecutor = new StepExecutor();
+    const executeSpy = vi.spyOn(stepExecutor, 'execute');
+
+    const steps: WorkflowStep<UserContext>[] = [
+      {
+        id: 'create-user',
+        name: 'Create User',
+        async execute(context) {
+          return {
+            ...context,
+            userId: 'user-123',
+          };
+        },
+      },
+    ];
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'user-registration',
+      'User Registration',
+      steps,
+    );
+
+    const runner = new WorkflowRunner(
+      createMockRepository(),
+      fakeClock,
+      fakeIdGenerator,
+      undefined,
+      stepExecutor,
+    );
+
+    const result = await runner.execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    expect(executeSpy).toHaveBeenCalledWith(
+      steps[0],
+      expect.objectContaining({
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      }),
+      undefined,
+    );
+
+    expect(result.status).toBe('COMPLETED');
+    expect(result.context.userId).toBe('user-123');
+  });
+
   it('should execute all steps successfully', async () => {
     const steps: WorkflowStep<UserContext>[] = [
       {
