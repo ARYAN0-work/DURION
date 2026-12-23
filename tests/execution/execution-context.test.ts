@@ -3,6 +3,24 @@ import { describe, expect, it } from 'vitest';
 import { cloneExecutionContext } from '../../src/domain/execution/execution-context.js';
 
 describe('cloneExecutionContext', () => {
+  it('should reject non-object root contexts', () => {
+    expect(() =>
+      cloneExecutionContext([] as never),
+    ).toThrow(/plain object/);
+
+    expect(() =>
+      cloneExecutionContext('hello' as never),
+    ).toThrow(/plain object/);
+
+    expect(() =>
+      cloneExecutionContext(42 as never),
+    ).toThrow(/plain object/);
+
+    expect(() =>
+      cloneExecutionContext(null as never),
+    ).toThrow(/plain object/);
+  });
+
   it('should clone valid nested JSON-compatible data', () => {
     const context = {
       user: {
