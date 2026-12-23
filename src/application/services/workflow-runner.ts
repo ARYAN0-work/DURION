@@ -13,6 +13,7 @@ import type {
 import { WorkflowExecution } from '../../domain/execution/entities/workflow-execution.js';
 import { StepExecutionEntity } from '../../domain/execution/entities/step-execution.js';
 import { WorkflowScheduler } from './workflow-scheduler.js';
+import { StepExecutor } from './step-executor.js';
 
 import type {
   ExecutionRepository,
@@ -52,6 +53,7 @@ export class WorkflowRunner {
     private readonly clock: Clock,
     private readonly idGenerator: IdGenerator,
     private readonly scheduler: WorkflowScheduler = new WorkflowScheduler(),
+    private readonly stepExecutor: StepExecutor = new StepExecutor(),
   ) {}
 
   async execute<TContext extends Record<string, unknown>>(
@@ -148,12 +150,11 @@ export class WorkflowRunner {
       let updatedContext: TContext;
 
       try {
-        updatedContext = await step.execute(
-          cloneExecutionContext(context),
+        updatedContext = await this.stepExecutor.execute(
+          step,
+          context,
           options.signal,
         );
-
-        updatedContext = cloneExecutionContext(updatedContext);
 
         // A step may resolve even after its signal was aborted.
         // Never persist its result after cancellation was requested.
