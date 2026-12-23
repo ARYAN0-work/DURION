@@ -28,6 +28,12 @@ export interface ExecutionRepository {
 
   cancelExecution(executionId: string): Promise<void>;
 
+  recordStepRetry(
+    executionId: string,
+    stepId: string,
+    error: string
+  ): Promise<number>;
+
   failStep(
     executionId: string,
     stepId: string,
