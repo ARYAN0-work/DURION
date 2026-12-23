@@ -1,3 +1,5 @@
+import type { RetryPolicy } from '../execution/retry/retry-policy.js';
+
 export type WorkflowStatus =
   | 'PENDING'
   | 'RUNNING'
@@ -15,6 +17,9 @@ export interface WorkflowStep<
    * IDs of steps that must complete before this step can execute.
    */
   readonly dependsOn?: readonly string[];
+
+  /** Optional retry policy for this step. */
+  readonly retry?: RetryPolicy;
 
   execute(
     context: TContext,
