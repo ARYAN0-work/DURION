@@ -26,6 +26,7 @@ export type StepExecution =
   | (StepExecutionBase & {
       status: 'RUNNING';
       input: Record<string, unknown>;
+      error?: string;
       startedAt?: Date;
     })
   | (StepExecutionBase & {
