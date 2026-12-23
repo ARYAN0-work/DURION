@@ -55,24 +55,32 @@ function validateJsonValue(
 
   try {
     if (Array.isArray(value)) {
-      if (Object.keys(value).length !== value.length) {
+      const keys = Reflect.ownKeys(value);
+
+      if (
+        keys.length !== value.length + 1 ||
+        keys.some((key) => typeof key === 'symbol')
+      ) {
         throw new TypeError(`Invalid JSON value at ${path}: sparse or extended array`);
       }
 
       for (let index = 0; index < value.length; index++) {
-        if (!(index in value)) {
+        const key = String(index);
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+
+        if (!descriptor) {
           throw new TypeError(`Invalid JSON value at ${path}[${index}]: sparse array`);
         }
 
+        if (!descriptor.enumerable || !('value' in descriptor)) {
+          throw new TypeError(`Invalid JSON value at ${path}[${index}]: expected a data property`);
+        }
+
         validateJsonValue(
-          value[index],
+          descriptor.value,
           `${path}[${index}]`,
           ancestors,
         );
-      }
-
-      if (Object.getOwnPropertySymbols(value).length > 0) {
-        throw new TypeError(`Invalid JSON value at ${path}: symbol keys are not supported`);
       }
 
       return;
@@ -84,11 +92,11 @@ function validateJsonValue(
       throw new TypeError(`Invalid JSON value at ${path}: expected a plain object`);
     }
 
-    if (Object.getOwnPropertySymbols(value).length > 0) {
-      throw new TypeError(`Invalid JSON value at ${path}: symbol keys are not supported`);
-    }
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key === 'symbol') {
+        throw new TypeError(`Invalid JSON value at ${path}: symbol keys are not supported`);
+      }
 
-    for (const key of Object.keys(value)) {
       const descriptor = Object.getOwnPropertyDescriptor(value, key);
 
       if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) {
