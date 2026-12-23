@@ -97,6 +97,59 @@ describe('StepExecutionEntity', () => {
     expect(() => step.start()).toThrow();
   });
 
+  it('should record a retry while remaining RUNNING', () => {
+    const step = createStep();
+
+    step.start();
+    step.recordRetry(1, 'Temporary database failure');
+
+    expect(step.status).toBe('RUNNING');
+    expect(step.retryCount).toBe(1);
+    expect(step.error).toBe('Temporary database failure');
+  });
+
+  it('should update retry count and latest error across multiple retries', () => {
+    const step = createStep();
+
+    step.start();
+    step.recordRetry(1, 'First failure');
+    step.recordRetry(2, 'Second failure');
+
+    expect(step.retryCount).toBe(2);
+    expect(step.error).toBe('Second failure');
+    expect(step.status).toBe('RUNNING');
+  });
+
+  it('should reject a retry count that is not the next sequential count', () => {
+    const step = createStep();
+
+    step.start();
+
+    expect(() => step.recordRetry(2, 'Temporary failure')).toThrow();
+  });
+
+  it('should not record a retry when the step is not RUNNING', () => {
+    const step = createStep();
+
+    expect(() => step.recordRetry(1, 'Temporary failure')).toThrow();
+  });
+
+  it('should include retry count and latest error in RUNNING snapshot', () => {
+    const step = createStep();
+
+    step.start();
+    step.recordRetry(1, 'Temporary database failure');
+
+    const snapshot = step.toSnapshot();
+
+    expect(snapshot.status).toBe('RUNNING');
+
+    if (snapshot.status === 'RUNNING') {
+      expect(snapshot.retryCount).toBe(1);
+      expect(snapshot.error).toBe('Temporary database failure');
+    }
+  });
+
   it('should return a PENDING snapshot', () => {
     const step = createStep();
 
