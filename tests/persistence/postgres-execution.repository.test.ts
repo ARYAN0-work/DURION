@@ -315,4 +315,129 @@ describe('PostgresExecutionRepository', () => {
     }
   });
 
+  it('serializes concurrent failure and cancellation', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'failure-cancellation-race',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'race-step',
+      stepName: 'Race Step',
+      status: 'RUNNING',
+      input: {},
+      retryCount: 0,
+      startedAt: new Date(),
+    });
+
+    try {
+      const results = await Promise.allSettled([
+        repository.failStep(id, 'race-step', 'Expected failure'),
+        repository.cancelExecution(id),
+      ]);
+
+      expect(
+        results.filter((result) => result.status === 'fulfilled')
+      ).toHaveLength(1);
+
+      expect(
+        results.filter((result) => result.status === 'rejected')
+      ).toHaveLength(1);
+
+      const savedExecution = await repository.findExecutionById(id);
+      const savedSteps = await repository.findStepExecutions(id);
+
+      expect(['FAILED', 'CANCELLED']).toContain(savedExecution?.status);
+      expect(savedSteps[0].status).toBe(savedExecution?.status);
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+
+  it('serializes concurrent step completion and cancellation', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'completion-cancellation-race',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'race-step',
+      stepName: 'Race Step',
+      status: 'RUNNING',
+      input: {},
+      retryCount: 0,
+      startedAt: new Date(),
+    });
+
+    const completedStep: StepExecution = {
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'race-step',
+      stepName: 'Race Step',
+      status: 'COMPLETED',
+      input: {},
+      output: { success: true },
+      retryCount: 0,
+    };
+
+    try {
+      const results = await Promise.allSettled([
+        repository.completeStep(completedStep, 1, { success: true }),
+        repository.cancelExecution(id),
+      ]);
+
+      const completionSucceeded = results[0].status === 'fulfilled';
+      const cancellationSucceeded = results[1].status === 'fulfilled';
+
+      expect(cancellationSucceeded).toBe(true);
+
+      const savedExecution = await repository.findExecutionById(id);
+      const savedSteps = await repository.findStepExecutions(id);
+
+      expect(savedExecution?.status).toBe('CANCELLED');
+
+      if (completionSucceeded) {
+        expect(savedSteps[0].status).toBe('COMPLETED');
+        expect(savedExecution?.currentStep).toBe(1);
+        expect(savedExecution?.context).toEqual({ success: true });
+      } else {
+        expect(savedSteps[0].status).toBe('CANCELLED');
+        expect(savedExecution?.currentStep).toBe(0);
+        expect(savedExecution?.context).toEqual({});
+      }
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+
 });
