@@ -16,7 +16,7 @@ export class StepExecutionEntity {
   readonly executionId: string;
   readonly stepId: string;
   readonly stepName: string;
-  readonly retryCount: number;
+  private _retryCount: number;
 
   private _status: StepExecution['status'] = 'PENDING';
   private _input: Record<string, unknown>;
@@ -33,8 +33,12 @@ export class StepExecutionEntity {
     this.executionId = props.executionId;
     this.stepId = props.stepId;
     this.stepName = props.stepName;
-    this.retryCount = props.retryCount;
+    this._retryCount = props.retryCount;
     this._input = cloneExecutionContext(props.input);
+  }
+
+  get retryCount(): number {
+    return this._retryCount;
   }
 
   get status(): StepExecution['status'] {
@@ -68,6 +72,19 @@ export class StepExecutionEntity {
 
     this._status = 'RUNNING';
     this._startedAt = this.clock.now();
+  }
+
+  recordRetry(retryCount: number, error: string): void {
+    if (this._status !== 'RUNNING') {
+      throw new Error('Only running steps can record retries');
+    }
+
+    if (!Number.isInteger(retryCount) || retryCount !== this._retryCount + 1) {
+      throw new Error('Retry count must increment sequentially');
+    }
+
+    this._retryCount = retryCount;
+    this._error = error;
   }
 
   complete(output: Record<string, unknown>): void {
@@ -121,6 +138,7 @@ export class StepExecutionEntity {
           ...base,
           status: 'RUNNING',
           startedAt: this.startedAt,
+          ...(this._error !== undefined ? { error: this._error } : {}),
         };
 
       case 'COMPLETED':
