@@ -440,4 +440,49 @@ describe('PostgresExecutionRepository', () => {
   });
 
 
+
+  it('serializes concurrent workflow completion and cancellation', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'workflow-completion-cancellation-race',
+      status: 'RUNNING',
+      currentStep: 1,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    try {
+      const results = await Promise.allSettled([
+        repository.completeExecution(id),
+        repository.cancelExecution(id),
+      ]);
+
+      expect(
+        results.filter((result) => result.status === 'fulfilled')
+      ).toHaveLength(1);
+
+      expect(
+        results.filter((result) => result.status === 'rejected')
+      ).toHaveLength(1);
+
+      const savedExecution = await repository.findExecutionById(id);
+      const completionSucceeded = results[0].status === 'fulfilled';
+
+      expect(savedExecution?.status).toBe(
+        completionSucceeded ? 'COMPLETED' : 'CANCELLED',
+      );
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+
 });
