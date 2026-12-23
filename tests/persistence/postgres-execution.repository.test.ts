@@ -543,4 +543,113 @@ describe('PostgresExecutionRepository', () => {
     }
   });
 
+  it('increments and persists the retry count for a running step', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'record-step-retry',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'retry-step',
+      stepName: 'Retry Step',
+      status: 'RUNNING',
+      input: {},
+      retryCount: 0,
+      startedAt: new Date(),
+    });
+
+    try {
+      expect(await repository.recordStepRetry(id, 'retry-step', 'First failure')).toBe(1);
+      expect(await repository.recordStepRetry(id, 'retry-step', 'Second failure')).toBe(2);
+
+      const saved = (await repository.findStepExecutions(id))[0];
+      expect(saved.retryCount).toBe(2);
+      expect(saved.status).toBe('RUNNING');
+      if (saved.status === 'RUNNING') {
+        expect(saved.error).toBe('Second failure');
+      }
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+  it('rejects retry recording for a non-running step', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'record-retry-pending',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'pending-step',
+      stepName: 'Pending Step',
+      status: 'PENDING',
+      input: {},
+      retryCount: 0,
+    });
+
+    try {
+      await expect(repository.recordStepRetry(id, 'pending-step', 'Failure')).rejects.toThrow();
+      const saved = (await repository.findStepExecutions(id))[0];
+      expect(saved.retryCount).toBe(0);
+      expect(saved.status).toBe('PENDING');
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+  it('rejects retry recording after workflow cancellation', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'record-retry-cancelled',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'retry-step',
+      stepName: 'Retry Step',
+      status: 'RUNNING',
+      input: {},
+      retryCount: 0,
+      startedAt: new Date(),
+    });
+
+    try {
+      await repository.cancelExecution(id);
+      await expect(repository.recordStepRetry(id, 'retry-step', 'Failure')).rejects.toThrow();
+
+      const saved = (await repository.findStepExecutions(id))[0];
+      expect(saved.status).toBe('CANCELLED');
+      expect(saved.retryCount).toBe(0);
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+
 });
