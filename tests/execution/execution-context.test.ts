@@ -96,6 +96,48 @@ describe('cloneExecutionContext', () => {
     ).toThrow(/circular reference/);
   });
 
+  it('should reject non-enumerable object properties', () => {
+    const context = {};
+
+    Object.defineProperty(context, 'hidden', {
+      value: 'important',
+      enumerable: false,
+    });
+
+    expect(() =>
+      cloneExecutionContext(context),
+    ).toThrow(/data property/);
+  });
+
+  it('should reject accessor properties in arrays', () => {
+    const values = [1, 2];
+
+    Object.defineProperty(values, '0', {
+      get() {
+        throw new Error('Getter should not execute');
+      },
+      enumerable: true,
+      configurable: true,
+    });
+
+    expect(() =>
+      cloneExecutionContext({ values }),
+    ).toThrow(/data property/);
+  });
+
+  it('should reject non-enumerable custom array properties', () => {
+    const values = [1, 2];
+
+    Object.defineProperty(values, 'metadata', {
+      value: 'hidden',
+      enumerable: false,
+    });
+
+    expect(() =>
+      cloneExecutionContext({ values }),
+    ).toThrow(/extended array/);
+  });
+
   it('should reject sparse arrays', () => {
     const sparse = new Array(3);
 
