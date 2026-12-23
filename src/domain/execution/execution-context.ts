@@ -115,6 +115,24 @@ function validateJsonValue(
 export function cloneExecutionContext<
   TContext extends Record<string, unknown>
 >(context: TContext): TContext {
+  if (
+    context === null ||
+    typeof context !== 'object' ||
+    Array.isArray(context)
+  ) {
+    throw new TypeError(
+      'Invalid JSON value at context: expected a plain object',
+    );
+  }
+
+  const prototype = Object.getPrototypeOf(context);
+
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(
+      'Invalid JSON value at context: expected a plain object',
+    );
+  }
+
   validateJsonValue(context, 'context', new WeakSet());
 
   return structuredClone(context);
