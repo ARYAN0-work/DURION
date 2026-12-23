@@ -484,5 +484,63 @@ describe('PostgresExecutionRepository', () => {
     }
   });
 
+  it('serializes concurrent step startup and workflow cancellation', async () => {
+    const id = randomUUID();
+
+    const fixture: WorkflowExecution = {
+      id,
+      workflowId: 'step-start-cancellation-race',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    await repository.createExecution(fixture);
+
+    await repository.createStepExecution({
+      id: randomUUID(),
+      executionId: id,
+      stepId: 'race-step',
+      stepName: 'Race Step',
+      status: 'PENDING',
+      input: {},
+      retryCount: 0,
+    });
+
+    try {
+      const results = await Promise.allSettled([
+        repository.markStepRunning(id, 'race-step', { started: true }),
+        repository.cancelExecution(id),
+      ]);
+
+      expect(results[1].status).toBe('fulfilled');
+
+      const savedExecution = await repository.findExecutionById(id);
+      const savedSteps = await repository.findStepExecutions(id);
+      const savedStep = savedSteps[0];
+
+      expect(savedExecution?.status).toBe('CANCELLED');
+      expect(savedStep.status).toBe('CANCELLED');
+
+      if (savedStep.status !== 'CANCELLED') {
+        throw new Error('Expected the step to be cancelled');
+      }
+
+      if (results[0].status === 'fulfilled') {
+        expect(savedStep.input).toEqual({ started: true });
+        expect(savedStep.startedAt).toBeInstanceOf(Date);
+      } else {
+        expect(savedStep.input).toEqual({});
+        expect(savedStep.startedAt).toBeUndefined();
+      }
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
 
 });
