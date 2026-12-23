@@ -6,6 +6,22 @@ const nonEmptyString = (field: string) =>
     `${field} cannot be empty`,
   );
 
+const retryPolicySchema = z
+  .object({
+    maxRetries: z.number().int().nonnegative(),
+    initialDelayMs: z.number().finite().nonnegative(),
+    maxDelayMs: z.number().finite().nonnegative(),
+  })
+  .superRefine((policy, ctx) => {
+    if (policy.maxDelayMs < policy.initialDelayMs) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['maxDelayMs'],
+        message: 'maxDelayMs must be greater than or equal to initialDelayMs',
+      });
+    }
+});
+
 const workflowStepSchema = z.object({
   id: nonEmptyString('Step ID'),
   name: nonEmptyString('Step name'),
@@ -13,6 +29,8 @@ const workflowStepSchema = z.object({
   dependsOn: z.array(
     nonEmptyString('Dependency ID'),
   ).optional(),
+
+  retry: retryPolicySchema.optional(),
 
   execute: z.unknown().refine(
     (value) => typeof value === 'function',
