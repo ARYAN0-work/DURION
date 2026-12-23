@@ -676,8 +676,9 @@ describe('WorkflowRunner', () => {
     expect(result.context.userId).toBe('user-123');
   });
 
-  it('should execute independent root steps', async () => {
+  it('should execute independent root steps with cumulative context', async () => {
     const executedSteps: string[] = [];
+    let secondRootInput: UserContext | undefined;
 
     const workflow = new WorkflowDefinition<UserContext>(
       'independent-roots',
@@ -698,6 +699,7 @@ describe('WorkflowRunner', () => {
           dependsOn: [],
           async execute(context) {
             executedSteps.push('second');
+            secondRootInput = context;
             return { ...context, userId: 'user-123' };
           },
         },
@@ -717,6 +719,7 @@ describe('WorkflowRunner', () => {
 
     expect(result.status).toBe('COMPLETED');
     expect(executedSteps).toEqual(['first', 'second']);
+    expect(secondRootInput?.isValid).toBe(true);
     expect(result.context.isValid).toBe(true);
     expect(result.context.userId).toBe('user-123');
   });
