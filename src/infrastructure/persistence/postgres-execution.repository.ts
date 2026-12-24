@@ -62,40 +62,73 @@ export class PostgresExecutionRepository
   async createStepExecution(
     step: StepExecution
   ): Promise<void> {
-    const output =
-      step.status === 'COMPLETED' ? step.output : null;
+    const client = await this.pool.connect();
 
-    const error =
-      step.status === 'FAILED' ? step.error : null;
+    try {
+      await client.query('BEGIN');
 
-    const startedAt =
-      step.status !== 'PENDING' ? step.startedAt ?? null : null;
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [step.executionId]
+      );
 
-    const completedAt =
-      step.status === 'COMPLETED' || step.status === 'FAILED'
-        ? step.completedAt ?? null
-        : null;
+      if (executionResult.rowCount !== 1) {
+        throw new Error(
+          `Execution ${step.executionId} not found`
+        );
+      }
 
-    await this.pool.query(
-      `INSERT INTO step_executions
-       (id, execution_id, step_id, step_name, status,
-        input, output, error, retry_count,
-        started_at, completed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [
-        step.id,
-        step.executionId,
-        step.stepId,
-        step.stepName,
-        step.status,
-        step.input ? JSON.stringify(step.input) : null,
-        output ? JSON.stringify(output) : null,
-        error,
-        step.retryCount,
-        startedAt,
-        completedAt,
-      ]
-    );
+      if (executionResult.rows[0].status !== 'RUNNING') {
+        throw new Error(
+          `Cannot create step: execution ${step.executionId} is not RUNNING`
+        );
+      }
+
+      const output =
+        step.status === 'COMPLETED' ? step.output : null;
+
+      const error =
+        step.status === 'FAILED' ? step.error : null;
+
+      const startedAt =
+        step.status !== 'PENDING' ? step.startedAt ?? null : null;
+
+      const completedAt =
+        step.status === 'COMPLETED' || step.status === 'FAILED'
+          ? step.completedAt ?? null
+          : null;
+
+      await client.query(
+        `INSERT INTO step_executions
+         (id, execution_id, step_id, step_name, status,
+          input, output, error, retry_count,
+          started_at, completed_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [
+          step.id,
+          step.executionId,
+          step.stepId,
+          step.stepName,
+          step.status,
+          step.input ? JSON.stringify(step.input) : null,
+          output ? JSON.stringify(output) : null,
+          error,
+          step.retryCount,
+          startedAt,
+          completedAt,
+        ]
+      );
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async markStepRunning(
