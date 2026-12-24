@@ -6,6 +6,10 @@ import type {
 } from '../../domain/execution/execution.types.js';
 
 import type {
+  ExecutionOwnership,
+} from '../../domain/execution/execution-ownership.js';
+
+import type {
   ExecutionRepository,
 } from '../../application/ports/execution.repository.js';
 
@@ -13,6 +17,61 @@ export class PostgresExecutionRepository
   implements ExecutionRepository {
 
   constructor(private readonly pool: Pool) {}
+
+  async claimExecution(
+    executionId: string,
+    workerId: string
+  ): Promise<ExecutionOwnership | null> {
+    if (!workerId.trim()) {
+      throw new Error('Worker ID cannot be empty');
+    }
+
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (
+        executionResult.rowCount !== 1 ||
+        executionResult.rows[0].status !== 'RUNNING'
+      ) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+
+      const result = await client.query(
+        `UPDATE workflow_executions
+         SET worker_id = $2,
+             fencing_token = fencing_token + 1,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING worker_id, fencing_token::text AS fencing_token`,
+        [executionId, workerId]
+      );
+
+      const ownership: ExecutionOwnership = {
+        workerId: result.rows[0].worker_id,
+        fencingToken: result.rows[0].fencing_token,
+      };
+
+      await client.query('COMMIT');
+
+      return ownership;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
 
   async createExecution(
     execution: WorkflowExecution

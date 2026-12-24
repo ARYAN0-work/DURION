@@ -1,9 +1,15 @@
+import type { ExecutionOwnership } from '../../domain/execution/execution-ownership.js';
 import type {
   WorkflowExecution,
   StepExecution,
 } from '../../domain/execution/execution.types.js';
 
 export interface ExecutionRepository {
+  claimExecution(
+    executionId: string,
+    workerId: string
+  ): Promise<ExecutionOwnership | null>;
+
   createExecution(execution: WorkflowExecution): Promise<void>;
 
   findExecutionById(
