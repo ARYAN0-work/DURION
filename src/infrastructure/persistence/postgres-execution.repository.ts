@@ -1,4 +1,5 @@
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
+import { ExecutionOwnershipError } from '../../domain/execution/errors/execution-ownership-error.js';
 
 import type {
   WorkflowExecution,
@@ -17,6 +18,37 @@ export class PostgresExecutionRepository
   implements ExecutionRepository {
 
   constructor(private readonly pool: Pool) {}
+  private async lockExecutionWithOwnership(
+    client: PoolClient,
+    executionId: string,
+    ownership: ExecutionOwnership
+  ): Promise<void> {
+    const result = await client.query(
+      `SELECT status, worker_id, fencing_token::text AS fencing_token
+       FROM workflow_executions
+       WHERE id = $1
+       FOR UPDATE`,
+      [executionId]
+    );
+
+    if (result.rowCount !== 1) {
+      throw new Error(`Execution ${executionId} not found`);
+    }
+
+    const execution = result.rows[0];
+
+    if (execution.status !== 'RUNNING') {
+      throw new Error(`Execution ${executionId} is not RUNNING`);
+    }
+
+    if (
+      execution.worker_id !== ownership.workerId ||
+      execution.fencing_token !== ownership.fencingToken
+    ) {
+      throw new ExecutionOwnershipError();
+    }
+  }
+
 
   async claimExecution(
     executionId: string,
@@ -119,32 +151,19 @@ export class PostgresExecutionRepository
   }
 
   async createStepExecution(
-    step: StepExecution
+    step: StepExecution,
+    ownership: ExecutionOwnership
   ): Promise<void> {
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
 
-      const executionResult = await client.query(
-        `SELECT status
-         FROM workflow_executions
-         WHERE id = $1
-         FOR UPDATE`,
-        [step.executionId]
+      await this.lockExecutionWithOwnership(
+        client,
+        step.executionId,
+        ownership
       );
-
-      if (executionResult.rowCount !== 1) {
-        throw new Error(
-          `Execution ${step.executionId} not found`
-        );
-      }
-
-      if (executionResult.rows[0].status !== 'RUNNING') {
-        throw new Error(
-          `Cannot create step: execution ${step.executionId} is not RUNNING`
-        );
-      }
 
       const output =
         step.status === 'COMPLETED' ? step.output : null;
@@ -193,30 +212,19 @@ export class PostgresExecutionRepository
   async markStepRunning(
     executionId: string,
     stepId: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    ownership: ExecutionOwnership
   ): Promise<void> {
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
 
-      const executionResult = await client.query(
-        `SELECT status
-         FROM workflow_executions
-         WHERE id = $1
-         FOR UPDATE`,
-        [executionId]
+      await this.lockExecutionWithOwnership(
+        client,
+        executionId,
+        ownership
       );
-
-      if (executionResult.rowCount !== 1) {
-        throw new Error(`Execution ${executionId} not found`);
-      }
-
-      if (executionResult.rows[0].status !== 'RUNNING') {
-        throw new Error(
-          `Cannot start step: execution ${executionId} is not RUNNING`
-        );
-      }
 
       const stepResult = await client.query(
         `UPDATE step_executions
@@ -247,30 +255,19 @@ export class PostgresExecutionRepository
   async completeStep(
     step: Extract<StepExecution, { status: 'COMPLETED' }>,
     nextStep: number,
-    updatedContext: Record<string, unknown>
+    updatedContext: Record<string, unknown>,
+    ownership: ExecutionOwnership
   ): Promise<void> {
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
 
-      const executionResult = await client.query(
-        `SELECT status
-         FROM workflow_executions
-         WHERE id = $1
-         FOR UPDATE`,
-        [step.executionId]
+      await this.lockExecutionWithOwnership(
+        client,
+        step.executionId,
+        ownership
       );
-
-      if (executionResult.rowCount !== 1) {
-        throw new Error(`Execution ${step.executionId} not found`);
-      }
-
-      if (executionResult.rows[0].status !== 'RUNNING') {
-        throw new Error(
-          `Cannot complete step: execution ${step.executionId} is not RUNNING`
-        );
-      }
 
       const stepResult = await client.query(
         `UPDATE step_executions
@@ -326,30 +323,19 @@ export class PostgresExecutionRepository
   async recordStepRetry(
     executionId: string,
     stepId: string,
-    error: string
+    error: string,
+    ownership: ExecutionOwnership
   ): Promise<number> {
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
 
-      const executionResult = await client.query(
-        `SELECT status
-         FROM workflow_executions
-         WHERE id = $1
-         FOR UPDATE`,
-        [executionId]
+      await this.lockExecutionWithOwnership(
+        client,
+        executionId,
+        ownership
       );
-
-      if (executionResult.rowCount !== 1) {
-        throw new Error(`Execution ${executionId} not found`);
-      }
-
-      if (executionResult.rows[0].status !== 'RUNNING') {
-        throw new Error(
-          `Cannot record retry: execution ${executionId} is not RUNNING`
-        );
-      }
 
       const stepResult = await client.query(
         `UPDATE step_executions
@@ -384,30 +370,19 @@ export class PostgresExecutionRepository
   async failStep(
     executionId: string,
     stepId: string,
-    error: string
+    error: string,
+    ownership: ExecutionOwnership
   ): Promise<void> {
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
 
-      const executionResult = await client.query(
-        `SELECT status
-         FROM workflow_executions
-         WHERE id = $1
-         FOR UPDATE`,
-        [executionId]
+      await this.lockExecutionWithOwnership(
+        client,
+        executionId,
+        ownership
       );
-
-      if (executionResult.rowCount !== 1) {
-        throw new Error(`Execution ${executionId} not found`);
-      }
-
-      if (executionResult.rows[0].status !== 'RUNNING') {
-        throw new Error(
-          `Cannot fail step: execution ${executionId} is not RUNNING`
-        );
-      }
 
       const stepResult = await client.query(
         `UPDATE step_executions
@@ -540,30 +515,18 @@ export class PostgresExecutionRepository
     }));
   }
 
-  async completeExecution(executionId: string): Promise<void> {
+  async completeExecution(executionId: string, ownership: ExecutionOwnership): Promise<void> {
     const client = await this.pool.connect();
 
     try {
       await client.query('BEGIN');
 
-      // Serialize completion against step creation and other lifecycle changes.
-      const executionResult = await client.query(
-        `SELECT status
-         FROM workflow_executions
-         WHERE id = $1
-         FOR UPDATE`,
-        [executionId]
+      // Serialize completion and validate the current worker's fencing token.
+      await this.lockExecutionWithOwnership(
+        client,
+        executionId,
+        ownership
       );
-
-      if (executionResult.rowCount !== 1) {
-        throw new Error(`Execution ${executionId} not found`);
-      }
-
-      if (executionResult.rows[0].status !== 'RUNNING') {
-        throw new Error(
-          `Cannot complete execution: execution ${executionId} is not RUNNING`
-        );
-      }
 
       // Check unfinished steps after acquiring the workflow lock.
       const unfinishedStepsResult = await client.query(
