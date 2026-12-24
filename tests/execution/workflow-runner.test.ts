@@ -1471,4 +1471,46 @@ describe('WorkflowRunner', () => {
     expect(retryRecords).toBe(1);
   });
 
+
+  it('should not accept a late result after a step times out', async () => {
+    const repository = createMockRepository();
+    let resolveOperation!: (value: UserContext) => void;
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'timeout-late-completion',
+      'Timeout Late Completion',
+      [{
+        id: 'slow-step',
+        name: 'Slow Step',
+        timeoutMs: 20,
+        async execute(context) {
+          return new Promise<UserContext>((resolve) => {
+            resolveOperation = resolve;
+          });
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+
+    resolveOperation({
+      name: 'Aryan',
+      email: 'aryan@example.com',
+      userId: 'late-result',
+    });
+
+    await Promise.resolve();
+
+    expect(result.status).toBe('FAILED');
+  });
+
 });
