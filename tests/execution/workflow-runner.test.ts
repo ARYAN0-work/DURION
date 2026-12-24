@@ -5,6 +5,7 @@ import type { WorkflowStep } from '../../src/domain/workflow/workflow.types.js';
 
 import { WorkflowRunner } from '../../src/application/services/workflow-runner.js';
 import { StepExecutor } from '../../src/application/services/step-executor.js';
+import { RetryableError } from '../../src/domain/execution/retry/retryable-error.js';
 
 import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
 import type { Clock } from '../../src/domain/clock.js';
@@ -432,7 +433,6 @@ describe('WorkflowRunner', () => {
     expect(cancelExecutionCalled).toBe(true);
   });
 
-
   it('should persist cancellation when the signal is already aborted', async () => {
     const controller = new AbortController();
     controller.abort();
@@ -487,7 +487,6 @@ describe('WorkflowRunner', () => {
     expect(cancelExecutionCalled).toBe(true);
     expect(stepExecuted).toBe(false);
   });
-
 
   it('should preserve completion when cancellation arrives during final persistence', async () => {
     const controller = new AbortController();
@@ -555,7 +554,6 @@ describe('WorkflowRunner', () => {
     expect(result.status).toBe('COMPLETED');
     expect(cancelExecutionCalled).toBe(false);
   });
-
 
   it('should isolate initial context from external mutations', async () => {
     interface NestedContext extends Record<string, unknown> {
@@ -680,7 +678,6 @@ describe('WorkflowRunner', () => {
     expect(secondResult.context.user.visits).toBe(1);
     expect(initialContext.user.visits).toBe(0);
   });
-
 
   it('should execute dependencies even when they appear later in the definition', async () => {
     const executedSteps: string[] = [];
@@ -825,7 +822,6 @@ describe('WorkflowRunner', () => {
     expect(dependentStepExecuted).toBe(false);
   });
 
-
   it('should persist checkpoints in dependency execution order', async () => {
     const repository = createMockRepository();
 
@@ -922,6 +918,371 @@ describe('WorkflowRunner', () => {
       userId: 'user-123',
       emailSent: true,
     });
+  });
+
+
+  it('should retry a RetryableError and complete successfully', async () => {
+    const repository = createMockRepository();
+    let persistedRetryCount = 0;
+    const recordedErrors: string[] = [];
+    let attempts = 0;
+
+    repository.recordStepRetry = async (_executionId, _stepId, error) => {
+      recordedErrors.push(error);
+      return ++persistedRetryCount;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'retry-success',
+      'Retry Success',
+      [{
+        id: 'retry-step',
+        name: 'Retry Step',
+        retry: {
+          maxRetries: 2,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute(context) {
+          attempts++;
+
+          if (attempts === 1) {
+            throw new RetryableError('Temporary failure');
+          }
+
+          return { ...context, userId: 'user-123' };
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(result.context.userId).toBe('user-123');
+    expect(attempts).toBe(2);
+    expect(persistedRetryCount).toBe(1);
+    expect(recordedErrors).toEqual(['Temporary failure']);
+  });
+
+  it('should not retry ordinary errors even when a retry policy exists', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let retryRecords = 0;
+
+    repository.recordStepRetry = async () => {
+      retryRecords++;
+      return 1;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'ordinary-error',
+      'Ordinary Error',
+      [{
+        id: 'ordinary-step',
+        name: 'Ordinary Step',
+        retry: {
+          maxRetries: 3,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute() {
+          attempts++;
+          throw new Error('Permanent failure');
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(attempts).toBe(1);
+    expect(retryRecords).toBe(0);
+  });
+
+  it('should fail after exhausting the configured retries', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let persistedRetryCount = 0;
+    let finalError = '';
+
+    repository.recordStepRetry = async () => ++persistedRetryCount;
+    repository.failStep = async (_executionId, _stepId, error) => {
+      finalError = error;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'retry-exhaustion',
+      'Retry Exhaustion',
+      [{
+        id: 'exhausted-step',
+        name: 'Exhausted Step',
+        retry: {
+          maxRetries: 2,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute() {
+          attempts++;
+          throw new RetryableError(`Temporary failure ${attempts}`);
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(attempts).toBe(3);
+    expect(persistedRetryCount).toBe(2);
+    expect(finalError).toBe('Temporary failure 3');
+  });
+
+  it('should cancel during retry backoff without starting another attempt', async () => {
+    const controller = new AbortController();
+    const repository = createMockRepository();
+
+    let attempts = 0;
+    let notifyRetryRecorded!: () => void;
+
+    const retryRecorded = new Promise<void>((resolve) => {
+      notifyRetryRecorded = resolve;
+    });
+
+    repository.recordStepRetry = async () => {
+      notifyRetryRecorded();
+      return 1;
+    };
+
+    let cancelExecutionCalled = false;
+    repository.cancelExecution = async () => {
+      cancelExecutionCalled = true;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'cancel-during-backoff',
+      'Cancel During Backoff',
+      [{
+        id: 'backoff-step',
+        name: 'Backoff Step',
+        retry: {
+          maxRetries: 3,
+          initialDelayMs: 60_000,
+          maxDelayMs: 60_000,
+        },
+        async execute() {
+          attempts++;
+          throw new RetryableError('Temporary failure');
+        },
+      }],
+    );
+
+    const executionPromise = new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(
+      workflow,
+      {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      },
+      { signal: controller.signal },
+    );
+
+    await retryRecorded;
+    controller.abort();
+
+    const result = await executionPromise;
+
+    expect(result.status).toBe('CANCELLED');
+    expect(attempts).toBe(1);
+    expect(cancelExecutionCalled).toBe(true);
+  });
+
+  it('should propagate retry persistence errors without failing the step', async () => {
+    const repository = createMockRepository();
+    let failStepCalled = false;
+    let attempts = 0;
+
+    repository.recordStepRetry = async () => {
+      throw new Error('Retry persistence failed');
+    };
+
+    repository.failStep = async () => {
+      failStepCalled = true;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'retry-persistence-failure',
+      'Retry Persistence Failure',
+      [{
+        id: 'persistence-step',
+        name: 'Persistence Step',
+        retry: {
+          maxRetries: 2,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute() {
+          attempts++;
+          throw new RetryableError('Temporary failure');
+        },
+      }],
+    );
+
+    const runner = new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    );
+
+    await expect(
+      runner.execute(workflow, {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      }),
+    ).rejects.toThrow('Retry persistence failed');
+
+    expect(attempts).toBe(1);
+    expect(failStepCalled).toBe(false);
+  });
+
+
+  it('should not retry RetryableError when no retry policy is configured', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let retryRecords = 0;
+
+    repository.recordStepRetry = async () => {
+      retryRecords++;
+      return 1;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'no-retry-policy',
+      'No Retry Policy',
+      [{
+        id: 'no-policy-step',
+        name: 'No Policy Step',
+        async execute() {
+          attempts++;
+          throw new RetryableError('Temporary failure');
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(attempts).toBe(1);
+    expect(retryRecords).toBe(0);
+  });
+
+  it('should perform only the initial attempt when maxRetries is zero', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let retryRecords = 0;
+
+    repository.recordStepRetry = async () => {
+      retryRecords++;
+      return 1;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'zero-retries',
+      'Zero Retries',
+      [{
+        id: 'zero-retry-step',
+        name: 'Zero Retry Step',
+        retry: {
+          maxRetries: 0,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute() {
+          attempts++;
+          throw new RetryableError('Temporary failure');
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(attempts).toBe(1);
+    expect(retryRecords).toBe(0);
+  });
+
+  it('should preserve the retry count after eventual success', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let persistedRetryCount = 0;
+    let completedSnapshot: Parameters<ExecutionRepository['completeStep']>[0] | undefined;
+
+    repository.recordStepRetry = async () => ++persistedRetryCount;
+
+    repository.completeStep = async (snapshot) => {
+      completedSnapshot = snapshot;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'multiple-retries-success',
+      'Multiple Retries Success',
+      [{
+        id: 'multiple-retry-step',
+        name: 'Multiple Retry Step',
+        retry: {
+          maxRetries: 3,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute(context) {
+          attempts++;
+
+          if (attempts <= 2) {
+            throw new RetryableError(`Temporary failure ${attempts}`);
+          }
+
+          return { ...context, userId: 'user-123' };
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository, fakeClock, fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(attempts).toBe(3);
+    expect(persistedRetryCount).toBe(2);
+    expect(completedSnapshot?.retryCount).toBe(2);
+
+    if (completedSnapshot?.status === 'COMPLETED') {
+      expect('error' in completedSnapshot).toBe(false);
+    }
   });
 
 });
