@@ -12,6 +12,8 @@ import type {
 
 import { WorkflowExecution } from '../../domain/execution/entities/workflow-execution.js';
 import { StepExecutionEntity } from '../../domain/execution/entities/step-execution.js';
+import { RetryableError } from '../../domain/execution/retry/retryable-error.js';
+import { calculateBackoffDelay } from '../../domain/execution/retry/backoff-strategy.js';
 import { WorkflowScheduler } from './workflow-scheduler.js';
 import { StepExecutor } from './step-executor.js';
 
@@ -46,6 +48,36 @@ export type WorkflowExecutionResult<
       readonly status: 'CANCELLED';
       readonly context: TContext;
     };
+
+/**
+ * Waits before the next retry.
+ *
+ * Returns false when cancellation interrupts the delay.
+ * Removes the abort listener after either outcome.
+ */
+function waitForRetryDelay(
+  delayMs: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (signal?.aborted) {
+    return Promise.resolve(false);
+  }
+
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', handleAbort);
+      resolve(true);
+    }, delayMs);
+
+    function handleAbort(): void {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', handleAbort);
+      resolve(false);
+    }
+
+    signal?.addEventListener('abort', handleAbort, { once: true });
+  });
+}
 
 export class WorkflowRunner {
   constructor(
@@ -147,45 +179,92 @@ export class WorkflowRunner {
         return cancelExecution();
       }
 
-      let updatedContext: TContext;
+      let updatedContext!: TContext;
 
-      try {
-        updatedContext = await this.stepExecutor.execute(
-          step,
-          context,
-          options.signal,
-        );
+      while (true) {
+        let attemptError: unknown;
+        let attemptSucceeded = false;
+
+        try {
+          updatedContext = await this.stepExecutor.execute(
+            step,
+            context,
+            options.signal,
+          );
+
+          attemptSucceeded = true;
+        } catch (error) {
+          attemptError = error;
+        }
 
         // A step may resolve even after its signal was aborted.
-        // Never persist its result after cancellation was requested.
         if (options.signal?.aborted) {
           return cancelExecution();
         }
-      } catch (error) {
-        if (options.signal?.aborted) {
-          return cancelExecution();
+
+        if (attemptSucceeded) {
+          break;
+        }
+
+        const retryPolicy = step.retry;
+
+        const canRetry =
+          attemptError instanceof RetryableError &&
+          retryPolicy !== undefined &&
+          stepExecution.retryCount < retryPolicy.maxRetries;
+
+        if (!canRetry) {
+          const errorMessage =
+            attemptError instanceof Error
+              ? attemptError.message
+              : String(attemptError);
+
+          stepExecution.fail(errorMessage);
+          execution.fail();
+
+          await this.repository.failStep(
+            executionId,
+            step.id,
+            errorMessage,
+          );
+
+          return {
+            executionId,
+            workflowId: workflow.id,
+            status: 'FAILED',
+            context,
+            failedStepId: step.id,
+            error: attemptError,
+          };
         }
 
         const errorMessage =
-          error instanceof Error ? error.message : String(error);
+          attemptError instanceof Error
+            ? attemptError.message
+            : String(attemptError);
 
-        stepExecution.fail(errorMessage);
-        execution.fail();
-
-        await this.repository.failStep(
+        // PostgreSQL is authoritative for the retry count.
+        const retryCount = await this.repository.recordStepRetry(
           executionId,
           step.id,
           errorMessage,
         );
 
-        return {
-          executionId,
-          workflowId: workflow.id,
-          status: 'FAILED',
-          context,
-          failedStepId: step.id,
-          error,
-        };
+        stepExecution.recordRetry(retryCount, errorMessage);
+
+        const delayMs = calculateBackoffDelay(
+          retryPolicy,
+          retryCount,
+        );
+
+        const shouldContinue = await waitForRetryDelay(
+          delayMs,
+          options.signal,
+        );
+
+        if (!shouldContinue) {
+          return cancelExecution();
+        }
       }
 
       stepExecution.complete(updatedContext);
