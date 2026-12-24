@@ -228,4 +228,49 @@ describe('workflowDefinitionSchema', () => {
 
     expect(result.success).toBe(true);
   });
+
+  it('should accept a valid step timeout', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [{ ...validWorkflow.steps[0], timeoutMs: 5000 }],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('should accept steps without a timeout', () => {
+    expect(workflowDefinitionSchema.safeParse(validWorkflow).success).toBe(true);
+  });
+
+  it('should reject a zero timeout', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [{ ...validWorkflow.steps[0], timeoutMs: 0 }],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject a negative timeout', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [{ ...validWorkflow.steps[0], timeoutMs: -100 }],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject a fractional timeout', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [{ ...validWorkflow.steps[0], timeoutMs: 100.5 }],
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('should reject a timeout exceeding the maximum timer delay', () => {
+    const result = workflowDefinitionSchema.safeParse({
+      ...validWorkflow,
+      steps: [{ ...validWorkflow.steps[0], timeoutMs: 2_147_483_648 }],
+    });
+    expect(result.success).toBe(false);
+  });
+
 });
