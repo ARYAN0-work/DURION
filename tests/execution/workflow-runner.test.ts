@@ -30,6 +30,9 @@ interface UserContext extends Record<string, unknown> {
 
 function createMockRepository(): ExecutionRepository {
   return {
+    async claimExecution() {
+      return null;
+    },
     async createExecution() {},
     async findExecutionById() {
       return null;
