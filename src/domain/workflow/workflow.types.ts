@@ -13,6 +13,9 @@ export interface WorkflowStep<
   readonly id: string;
   readonly name: string;
 
+  /** Maximum execution duration for this step, in milliseconds. */
+  readonly timeoutMs?: number;
+
   /**
    * IDs of steps that must complete before this step can execute.
    */
