@@ -21,5 +21,21 @@ services:
       timeout: 5s
       retries: 5
 
+  redis:
+    image: redis:7.4-alpine
+    container_name: durion-redis
+    restart: unless-stopped
+
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+
+    command: redis-server --appendonly no
+
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
 volumes:
   durion-postgres-data:
