@@ -16,34 +16,38 @@ export interface ExecutionRepository {
     id: string
   ): Promise<WorkflowExecution | null>;
 
-  createStepExecution(step: StepExecution): Promise<void>;
+  createStepExecution(step: StepExecution, ownership: ExecutionOwnership): Promise<void>;
 
   markStepRunning(
     executionId: string,
     stepId: string,
-    input: Record<string, unknown>
+    input: Record<string, unknown>,
+    ownership: ExecutionOwnership
   ): Promise<void>;
 
   completeStep(
     step: Extract<StepExecution, { status: 'COMPLETED' }>,
     nextStep: number,
-    updatedContext: Record<string, unknown>
+    updatedContext: Record<string, unknown>,
+    ownership: ExecutionOwnership
   ): Promise<void>;
 
-  completeExecution(executionId: string): Promise<void>;
+  completeExecution(executionId: string, ownership: ExecutionOwnership): Promise<void>;
 
   cancelExecution(executionId: string): Promise<void>;
 
   recordStepRetry(
     executionId: string,
     stepId: string,
-    error: string
+    error: string,
+    ownership: ExecutionOwnership
   ): Promise<number>;
 
   failStep(
     executionId: string,
     stepId: string,
-    error: string
+    error: string,
+    ownership: ExecutionOwnership
   ): Promise<void>;
 
   findStepExecutions(
