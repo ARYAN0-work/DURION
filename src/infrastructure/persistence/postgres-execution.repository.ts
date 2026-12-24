@@ -367,6 +367,16 @@ export class PostgresExecutionRepository
         );
       }
 
+      // Cancel every remaining active step after workflow failure.
+      await client.query(
+        `UPDATE step_executions
+         SET status = 'CANCELLED',
+             completed_at = NOW()
+         WHERE execution_id = $1
+           AND status IN ('PENDING', 'RUNNING')`,
+        [executionId]
+      );
+
       const failureResult = await client.query(
         `UPDATE workflow_executions
          SET status = 'FAILED',
@@ -472,19 +482,61 @@ export class PostgresExecutionRepository
   }
 
   async completeExecution(executionId: string): Promise<void> {
-    const result = await this.pool.query(
-      `UPDATE workflow_executions
-       SET status = 'COMPLETED',
-           updated_at = NOW()
-       WHERE id = $1
-         AND status = 'RUNNING'`,
-      [executionId]
-    );
+    const client = await this.pool.connect();
 
-    if (result.rowCount !== 1) {
-      throw new Error(
-        `Execution ${executionId} not found or cannot transition to COMPLETED`
+    try {
+      await client.query('BEGIN');
+
+      // Serialize completion against step creation and other lifecycle changes.
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
       );
+
+      if (executionResult.rowCount !== 1) {
+        throw new Error(`Execution ${executionId} not found`);
+      }
+
+      if (executionResult.rows[0].status !== 'RUNNING') {
+        throw new Error(
+          `Cannot complete execution: execution ${executionId} is not RUNNING`
+        );
+      }
+
+      // Check unfinished steps after acquiring the workflow lock.
+      const unfinishedStepsResult = await client.query(
+        `SELECT EXISTS (
+           SELECT 1
+           FROM step_executions
+           WHERE execution_id = $1
+             AND status IN ('PENDING', 'RUNNING')
+         ) AS has_unfinished_steps`,
+        [executionId]
+      );
+
+      if (unfinishedStepsResult.rows[0].has_unfinished_steps) {
+        throw new Error(
+          `Cannot complete execution ${executionId}: unfinished steps remain`
+        );
+      }
+
+      await client.query(
+        `UPDATE workflow_executions
+         SET status = 'COMPLETED',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [executionId]
+      );
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
   }
 
