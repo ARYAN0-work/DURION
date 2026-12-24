@@ -113,4 +113,103 @@ describe('StepExecutor', () => {
       executor.execute(step, { count: 1 }),
     ).rejects.toBe(error);
   });
+
+  it('should complete when the step finishes before its timeout', async () => {
+    const step: WorkflowStep<{ count: number }> = {
+      id: 'step-1',
+      name: 'Fast Step',
+      timeoutMs: 1000,
+      execute: async (context) => ({ ...context, count: context.count + 1 }),
+    };
+
+    await expect(
+      executor.execute(step, { count: 1 }),
+    ).resolves.toEqual({ count: 2 });
+  });
+
+  it('should reject when the step exceeds its timeout', async () => {
+    const step: WorkflowStep<{ count: number }> = {
+      id: 'step-1',
+      name: 'Slow Step',
+      timeoutMs: 20,
+      execute: async () =>
+        new Promise(() => {}),
+    };
+
+    await expect(
+      executor.execute(step, { count: 1 }),
+    ).rejects.toMatchObject({
+      name: 'StepTimeoutError',
+      stepId: 'step-1',
+      timeoutMs: 20,
+    });
+  });
+
+  it('should abort the step signal when its timeout expires', async () => {
+    let receivedSignal: AbortSignal | undefined;
+
+    const step: WorkflowStep<{ count: number }> = {
+      id: 'step-1',
+      name: 'Signal Timeout',
+      timeoutMs: 20,
+      execute: async (_context, signal) => {
+        receivedSignal = signal;
+
+        return new Promise(() => {});
+      },
+    };
+
+    await expect(
+      executor.execute(step, { count: 1 }),
+    ).rejects.toBeInstanceOf(Error);
+
+    expect(receivedSignal?.aborted).toBe(true);
+  });
+
+  it('should abort the step signal when the workflow is cancelled', async () => {
+    const controller = new AbortController();
+    let receivedSignal: AbortSignal | undefined;
+
+    const step: WorkflowStep<{ count: number }> = {
+      id: 'step-1',
+      name: 'Workflow Cancellation',
+      timeoutMs: 1000,
+      execute: async (_context, signal) => {
+        receivedSignal = signal;
+
+        return new Promise(() => {});
+      },
+    };
+
+    const execution = executor.execute(
+      step,
+      { count: 1 },
+      controller.signal,
+    );
+
+    controller.abort();
+
+    await expect(execution).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+
+    expect(receivedSignal?.aborted).toBe(true);
+  });
+
+  it('should preserve the original signal when no timeout is configured', async () => {
+    const controller = new AbortController();
+
+    const step: WorkflowStep<{ count: number }> = {
+      id: 'step-1',
+      name: 'No Timeout',
+      execute: vi.fn(async (context) => context),
+    };
+
+    await executor.execute(step, { count: 1 }, controller.signal);
+
+    expect(step.execute).toHaveBeenCalledWith(
+      expect.any(Object),
+      controller.signal,
+    );
+  });
 });
