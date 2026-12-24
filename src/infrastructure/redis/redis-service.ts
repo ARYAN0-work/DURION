@@ -6,8 +6,11 @@ export class RedisService {
     value: string,
     ttlSeconds?: number
   ): Promise<void> {
-    if (ttlSeconds !== undefined && ttlSeconds <= 0) {
-      throw new Error('TTL must be greater than zero');
+    if (
+      ttlSeconds !== undefined &&
+      (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0)
+    ) {
+      throw new Error('TTL must be a positive integer');
     }
 
     if (ttlSeconds !== undefined) {
@@ -58,6 +61,61 @@ export class RedisService {
     });
 
     return result === 'OK';
+  }
+
+  /**
+   * Releases a lock only when the supplied owner token matches.
+   *
+   * The comparison and deletion execute atomically inside Redis.
+   */
+  async releaseIfOwner(
+    key: string,
+    ownerToken: string,
+  ): Promise<boolean> {
+    const script = `
+      if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('DEL', KEYS[1])
+      end
+
+      return 0
+    `;
+
+    const result = await redisClient.eval(script, {
+      keys: [key],
+      arguments: [ownerToken],
+    });
+
+    return Number(result) === 1;
+  }
+
+  /**
+   * Extends a lock's TTL only when the supplied owner token matches.
+   *
+   * The comparison and expiry update execute atomically inside Redis.
+   */
+  async renewIfOwner(
+    key: string,
+    ownerToken: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
+      throw new Error('TTL must be a positive integer');
+    }
+
+    const script = `
+      if redis.call('GET', KEYS[1]) == ARGV[1] then
+        return redis.call('EXPIRE', KEYS[1], ARGV[2])
+      end
+
+      return 0
+    `;
+
+    const result = await redisClient.eval(script, {
+      keys: [key],
+      arguments: [ownerToken, String(ttlSeconds)],
+    });
+
+    return Number(result) === 1;
   }
 
   async ping(): Promise<string> {
