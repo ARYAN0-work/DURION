@@ -1,12 +1,10 @@
-import { RetryableError } from './retryable-error.js';
-
 /**
  * Represents a workflow step that exceeded its configured execution timeout.
  *
- * Extends RetryableError so the existing retry orchestration can handle
- * transient step timeouts using the step's configured RetryPolicy.
+ * A timeout is not automatically retryable because the underlying operation
+ * may continue running after its AbortSignal is triggered.
  */
-export class StepTimeoutError extends RetryableError {
+export class StepTimeoutError extends Error {
   constructor(
     public readonly stepId: string,
     public readonly timeoutMs: number,
