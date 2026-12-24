@@ -1285,4 +1285,190 @@ describe('WorkflowRunner', () => {
     }
   });
 
+
+  it('should fail a workflow when a step exceeds its timeout', async () => {
+    const repository = createMockRepository();
+    let persistedError = '';
+
+    repository.failStep = async (_executionId, _stepId, error) => {
+      persistedError = error;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'timeout-failure',
+      'Timeout Failure',
+      [{
+        id: 'slow-step',
+        name: 'Slow Step',
+        timeoutMs: 20,
+        async execute() {
+          return new Promise<UserContext>(() => {});
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+
+    if (result.status === 'FAILED') {
+      expect(result.failedStepId).toBe('slow-step');
+      expect(result.error).toMatchObject({
+        name: 'StepTimeoutError',
+        stepId: 'slow-step',
+        timeoutMs: 20,
+      });
+    }
+
+    expect(persistedError).toContain('exceeded its timeout');
+  });
+
+  it('should not retry a timed-out step even when a retry policy exists', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let retryRecords = 0;
+
+    repository.recordStepRetry = async () => {
+      retryRecords++;
+      return retryRecords;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'timeout-no-retry',
+      'Timeout No Retry',
+      [{
+        id: 'slow-step',
+        name: 'Slow Step',
+        timeoutMs: 20,
+        retry: {
+          maxRetries: 3,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute() {
+          attempts++;
+
+          return new Promise<UserContext>(() => {});
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('FAILED');
+    expect(attempts).toBe(1);
+    expect(retryRecords).toBe(0);
+  });
+
+  it('should cancel the workflow when cancellation occurs during a timed step', async () => {
+    const controller = new AbortController();
+    const repository = createMockRepository();
+
+    let receivedSignal: AbortSignal | undefined;
+    let cancelExecutionCalled = false;
+
+    repository.cancelExecution = async () => {
+      cancelExecutionCalled = true;
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'timeout-cancellation',
+      'Timeout Cancellation',
+      [{
+        id: 'slow-step',
+        name: 'Slow Step',
+        timeoutMs: 60_000,
+        async execute(_context, signal) {
+          receivedSignal = signal;
+
+          return new Promise<UserContext>(() => {});
+        },
+      }],
+    );
+
+    const executionPromise = new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    ).execute(
+      workflow,
+      {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      },
+      { signal: controller.signal },
+    );
+
+    await vi.waitFor(() => {
+      expect(receivedSignal).toBeDefined();
+    });
+
+    controller.abort();
+
+    const result = await executionPromise;
+
+    expect(result.status).toBe('CANCELLED');
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(cancelExecutionCalled).toBe(true);
+  });
+
+  it('should preserve ordinary retry behavior after introducing timeouts', async () => {
+    const repository = createMockRepository();
+    let attempts = 0;
+    let retryRecords = 0;
+
+    repository.recordStepRetry = async () => ++retryRecords;
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'retry-after-timeout-feature',
+      'Retry After Timeout Feature',
+      [{
+        id: 'retry-step',
+        name: 'Retry Step',
+        timeoutMs: 1000,
+        retry: {
+          maxRetries: 2,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+        },
+        async execute(context) {
+          attempts++;
+
+          if (attempts === 1) {
+            throw new RetryableError('Temporary failure');
+          }
+
+          return { ...context, userId: 'user-123' };
+        },
+      }],
+    );
+
+    const result = await new WorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(attempts).toBe(2);
+    expect(retryRecords).toBe(1);
+  });
+
 });
