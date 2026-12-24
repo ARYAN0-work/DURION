@@ -12,6 +12,25 @@ import type {
 describe('PostgresExecutionRepository', () => {
   const repository = new PostgresExecutionRepository(pool);
 
+  const ownershipCache = new Map<string, Awaited<ReturnType<typeof repository.claimExecution>>>();
+
+  async function claimOwnership(id: string) {
+    if (ownershipCache.has(id)) {
+      return ownershipCache.get(id)!;
+    }
+
+    const ownership = await repository.claimExecution(id, 'test-worker');
+
+    if (!ownership) {
+      throw new Error(`Could not claim test execution: ${id}`);
+    }
+
+    ownershipCache.set(id, ownership);
+    return ownership;
+  }
+
+  let fixtureOwnership: Awaited<ReturnType<typeof claimOwnership>>;
+
   const executionId = randomUUID();
   const stepId = randomUUID();
 
@@ -37,7 +56,9 @@ describe('PostgresExecutionRepository', () => {
 
   beforeAll(async () => {
     await repository.createExecution(execution);
-    await repository.createStepExecution(step);
+    fixtureOwnership = await claimOwnership(executionId);
+    ownershipCache.set(executionId, fixtureOwnership);
+    await repository.createStepExecution(step, fixtureOwnership);
   });
 
   afterAll(async () => {
@@ -47,6 +68,134 @@ describe('PostgresExecutionRepository', () => {
     );
 
     await pool.end();
+  });
+
+  it('increments fencing tokens across sequential ownership claims', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'sequential-ownership-claims',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      const first = await repository.claimExecution(id, 'worker-1');
+      const second = await repository.claimExecution(id, 'worker-2');
+
+      expect(first).toEqual({
+        workerId: 'worker-1',
+        fencingToken: '1',
+      });
+
+      expect(second).toEqual({
+        workerId: 'worker-2',
+        fencingToken: '2',
+      });
+
+      const result = await pool.query(
+        `SELECT worker_id, fencing_token::text AS fencing_token
+         FROM workflow_executions
+         WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0]).toEqual({
+        worker_id: 'worker-2',
+        fencing_token: '2',
+      });
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('serializes concurrent ownership claims with distinct fencing tokens', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'concurrent-ownership-claims',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      const claims = await Promise.all([
+        repository.claimExecution(id, 'worker-1'),
+        repository.claimExecution(id, 'worker-2'),
+      ]);
+
+      expect(claims).not.toContain(null);
+
+      const tokens = claims
+        .map((claim) => claim!.fencingToken)
+        .sort();
+
+      expect(tokens).toEqual(['1', '2']);
+
+      const latestClaim = claims.find(
+        (claim) => claim?.fencingToken === '2'
+      );
+
+      const result = await pool.query(
+        `SELECT worker_id, fencing_token::text AS fencing_token
+         FROM workflow_executions
+         WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0]).toEqual({
+        worker_id: latestClaim!.workerId,
+        fencing_token: '2',
+      });
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('rejects ownership claims for missing and cancelled executions', async () => {
+    const missingId = randomUUID();
+    const cancelledId = randomUUID();
+
+    await repository.createExecution({
+      id: cancelledId,
+      workflowId: 'cancelled-ownership-claim',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await repository.cancelExecution(cancelledId);
+
+      await expect(
+        repository.claimExecution(missingId, 'worker-1')
+      ).resolves.toBeNull();
+
+      await expect(
+        repository.claimExecution(cancelledId, 'worker-1')
+      ).resolves.toBeNull();
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [cancelledId]
+      );
+    }
   });
 
   it('creates and retrieves a workflow execution', async () => {
@@ -78,6 +227,8 @@ describe('PostgresExecutionRepository', () => {
       updatedAt: new Date(),
     });
 
+    const ownership = await claimOwnership(id);
+
     try {
       await repository.cancelExecution(id);
 
@@ -90,7 +241,7 @@ describe('PostgresExecutionRepository', () => {
           status: 'PENDING',
           input: {},
           retryCount: 0,
-        })
+        }, ownership)
       ).rejects.toThrow('is not RUNNING');
 
       expect(
@@ -117,6 +268,8 @@ describe('PostgresExecutionRepository', () => {
       updatedAt: new Date(),
     });
 
+    const ownership = await claimOwnership(id);
+
     try {
       const results = await Promise.allSettled([
         repository.createStepExecution({
@@ -127,7 +280,7 @@ describe('PostgresExecutionRepository', () => {
           status: 'PENDING',
           input: {},
           retryCount: 0,
-        }),
+        }, ownership),
         repository.cancelExecution(id),
       ]);
 
@@ -156,7 +309,8 @@ describe('PostgresExecutionRepository', () => {
     await repository.markStepRunning(
       executionId,
       'step-1',
-      { userId: 101 }
+      { userId: 101 },
+      fixtureOwnership
     );
 
     const steps = await repository.findStepExecutions(executionId);
@@ -176,7 +330,8 @@ describe('PostgresExecutionRepository', () => {
     await repository.completeStep(
       completedStep,
       1,
-      { userId: 101, created: true }
+      { userId: 101, created: true },
+      fixtureOwnership
     );
 
     const savedExecution =
@@ -213,7 +368,7 @@ describe('PostgresExecutionRepository', () => {
     executionId,
     'step-1',
     { userId: 101 }
-  );
+  , fixtureOwnership);
 
   const completedStep: StepExecution = {
     ...step,
@@ -227,7 +382,8 @@ describe('PostgresExecutionRepository', () => {
     repository.completeStep(
       completedStep,
       -1,
-      { corrupted: true }
+      { corrupted: true },
+      fixtureOwnership
     )
   ).rejects.toThrow();
 
@@ -272,7 +428,7 @@ describe('PostgresExecutionRepository', () => {
       status: 'PENDING',
       input: {},
       retryCount: 0,
-    });
+    }, await claimOwnership(id));
 
     await repository.createStepExecution({
       id: randomUUID(),
@@ -283,7 +439,7 @@ describe('PostgresExecutionRepository', () => {
       input: {},
       retryCount: 0,
       startedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     await repository.createStepExecution({
       id: randomUUID(),
@@ -296,7 +452,7 @@ describe('PostgresExecutionRepository', () => {
       retryCount: 0,
       startedAt: new Date(),
       completedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     await repository.createStepExecution({
       id: randomUUID(),
@@ -309,7 +465,7 @@ describe('PostgresExecutionRepository', () => {
       retryCount: 0,
       startedAt: new Date(),
       completedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     try {
       await repository.cancelExecution(id);
@@ -449,10 +605,10 @@ describe('PostgresExecutionRepository', () => {
 
     try {
       for (const step of steps) {
-        await repository.createStepExecution(step);
+        await repository.createStepExecution(step, await claimOwnership(step.executionId));
       }
 
-      await repository.failStep(id, 'failed-step', 'Expected failure');
+      await repository.failStep(id, 'failed-step', 'Expected failure', await claimOwnership(id));
 
       const savedExecution = await repository.findExecutionById(id);
       const savedSteps = await repository.findStepExecutions(id);
@@ -502,11 +658,11 @@ describe('PostgresExecutionRepository', () => {
       input: {},
       retryCount: 0,
       startedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     try {
       const results = await Promise.allSettled([
-        repository.failStep(id, 'race-step', 'Expected failure'),
+        repository.failStep(id, 'race-step', 'Expected failure', await claimOwnership(id)),
         repository.cancelExecution(id),
       ]);
 
@@ -556,7 +712,7 @@ describe('PostgresExecutionRepository', () => {
       input: {},
       retryCount: 0,
       startedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     const completedStep: StepExecution = {
       id: randomUUID(),
@@ -571,7 +727,7 @@ describe('PostgresExecutionRepository', () => {
 
     try {
       const results = await Promise.allSettled([
-        repository.completeStep(completedStep, 1, { success: true }),
+        repository.completeStep(completedStep, 1, { success: true }, await claimOwnership(completedStep.executionId)),
         repository.cancelExecution(id),
       ]);
 
@@ -628,10 +784,10 @@ describe('PostgresExecutionRepository', () => {
           input: {},
           retryCount: 0,
           ...(status === 'RUNNING' ? { startedAt: new Date() } : {}),
-        });
+        }, await claimOwnership(id));
 
         await expect(
-          repository.completeExecution(id)
+          repository.completeExecution(id, await claimOwnership(id))
         ).rejects.toThrow('unfinished steps');
 
         const savedExecution = await repository.findExecutionById(id);
@@ -668,8 +824,8 @@ describe('PostgresExecutionRepository', () => {
           status: 'PENDING',
           input: {},
           retryCount: 0,
-        }),
-        repository.completeExecution(id),
+        }, await claimOwnership(id)),
+        repository.completeExecution(id, await claimOwnership(id)),
       ]);
 
       expect(
@@ -747,10 +903,10 @@ describe('PostgresExecutionRepository', () => {
       ];
 
       for (const step of terminalSteps) {
-        await repository.createStepExecution(step);
+        await repository.createStepExecution(step, await claimOwnership(step.executionId));
       }
 
-      await expect(repository.completeExecution(id)).resolves.toBeUndefined();
+      await expect(repository.completeExecution(id, await claimOwnership(id))).resolves.toBeUndefined();
 
       const savedExecution = await repository.findExecutionById(id);
       expect(savedExecution?.status).toBe('COMPLETED');
@@ -785,7 +941,7 @@ describe('PostgresExecutionRepository', () => {
 
     try {
       const results = await Promise.allSettled([
-        repository.completeExecution(id),
+        repository.completeExecution(id, await claimOwnership(id)),
         repository.cancelExecution(id),
       ]);
 
@@ -834,11 +990,11 @@ describe('PostgresExecutionRepository', () => {
       status: 'PENDING',
       input: {},
       retryCount: 0,
-    });
+    }, await claimOwnership(id));
 
     try {
       const results = await Promise.allSettled([
-        repository.markStepRunning(id, 'race-step', { started: true }),
+        repository.markStepRunning(id, 'race-step', { started: true }, await claimOwnership(id)),
         repository.cancelExecution(id),
       ]);
 
@@ -892,11 +1048,11 @@ describe('PostgresExecutionRepository', () => {
       input: {},
       retryCount: 0,
       startedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     try {
-      expect(await repository.recordStepRetry(id, 'retry-step', 'First failure')).toBe(1);
-      expect(await repository.recordStepRetry(id, 'retry-step', 'Second failure')).toBe(2);
+      expect(await repository.recordStepRetry(id, 'retry-step', 'First failure', await claimOwnership(id))).toBe(1);
+      expect(await repository.recordStepRetry(id, 'retry-step', 'Second failure', await claimOwnership(id))).toBe(2);
 
       const saved = (await repository.findStepExecutions(id))[0];
       expect(saved.retryCount).toBe(2);
@@ -930,10 +1086,10 @@ describe('PostgresExecutionRepository', () => {
       status: 'PENDING',
       input: {},
       retryCount: 0,
-    });
+    }, await claimOwnership(id));
 
     try {
-      await expect(repository.recordStepRetry(id, 'pending-step', 'Failure')).rejects.toThrow();
+      await expect(repository.recordStepRetry(id, 'pending-step', 'Failure', await claimOwnership(id))).rejects.toThrow();
       const saved = (await repository.findStepExecutions(id))[0];
       expect(saved.retryCount).toBe(0);
       expect(saved.status).toBe('PENDING');
@@ -964,11 +1120,11 @@ describe('PostgresExecutionRepository', () => {
       input: {},
       retryCount: 0,
       startedAt: new Date(),
-    });
+    }, await claimOwnership(id));
 
     try {
       await repository.cancelExecution(id);
-      await expect(repository.recordStepRetry(id, 'retry-step', 'Failure')).rejects.toThrow();
+      await expect(repository.recordStepRetry(id, 'retry-step', 'Failure', await claimOwnership(id))).rejects.toThrow();
 
       const saved = (await repository.findStepExecutions(id))[0];
       expect(saved.status).toBe('CANCELLED');
