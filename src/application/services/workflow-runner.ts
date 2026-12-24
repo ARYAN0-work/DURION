@@ -86,6 +86,7 @@ export class WorkflowRunner {
     private readonly idGenerator: IdGenerator,
     private readonly scheduler: WorkflowScheduler = new WorkflowScheduler(),
     private readonly stepExecutor: StepExecutor = new StepExecutor(),
+    private readonly workerId = `worker-${process.pid}`,
   ) {}
 
   async execute<TContext extends Record<string, unknown>>(
@@ -113,6 +114,15 @@ export class WorkflowRunner {
     await this.repository.createExecution(
       execution.toSnapshot(),
     );
+
+    const ownership = await this.repository.claimExecution(
+      executionId,
+      this.workerId,
+    );
+
+    if (!ownership) {
+      throw new Error(`Execution ${executionId} could not be claimed`);
+    }
 
     const cancelExecution = async (): Promise<
       WorkflowExecutionResult<TContext>
@@ -161,6 +171,7 @@ export class WorkflowRunner {
 
       await this.repository.createStepExecution(
         stepExecution.toSnapshot(),
+        ownership,
       );
 
       if (options.signal?.aborted) {
@@ -173,6 +184,7 @@ export class WorkflowRunner {
         executionId,
         step.id,
         context,
+        ownership,
       );
 
       if (options.signal?.aborted) {
@@ -226,6 +238,7 @@ export class WorkflowRunner {
             executionId,
             step.id,
             errorMessage,
+            ownership,
           );
 
           return {
@@ -248,6 +261,7 @@ export class WorkflowRunner {
           executionId,
           step.id,
           errorMessage,
+          ownership,
         );
 
         stepExecution.recordRetry(retryCount, errorMessage);
@@ -278,6 +292,7 @@ export class WorkflowRunner {
         >,
         nextStep,
         updatedContext,
+        ownership,
       );
 
       // Update in-memory state only after persistence succeeds.
@@ -293,7 +308,7 @@ export class WorkflowRunner {
 
     execution.complete();
 
-    await this.repository.completeExecution(executionId);
+    await this.repository.completeExecution(executionId, ownership);
 
     return {
       executionId,
