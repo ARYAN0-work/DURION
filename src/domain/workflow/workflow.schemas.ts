@@ -26,6 +26,12 @@ const workflowStepSchema = z.object({
   id: nonEmptyString('Step ID'),
   name: nonEmptyString('Step name'),
 
+  timeoutMs: z.number()
+    .int()
+    .positive()
+    .max(2_147_483_647)
+    .optional(),
+
   dependsOn: z.array(
     nonEmptyString('Dependency ID'),
   ).optional(),
