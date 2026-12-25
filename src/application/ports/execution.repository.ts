@@ -20,6 +20,11 @@ export interface ExecutionRepository {
     workerId: string
   ): Promise<ClaimedExecution | null>;
 
+  reclaimExecution(
+    executionId: string,
+    workerId: string
+  ): Promise<ClaimedExecution | null>;
+
   createExecution(execution: WorkflowExecution): Promise<void>;
 
   findExecutionById(
@@ -52,6 +57,12 @@ export interface ExecutionRepository {
     executionId: string,
     stepId: string,
     error: string,
+    ownership: ExecutionOwnership
+  ): Promise<number>;
+
+  recoverRunningStep(
+    executionId: string,
+    stepId: string,
     ownership: ExecutionOwnership
   ): Promise<number>;
 

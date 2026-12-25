@@ -202,6 +202,218 @@ describe('PostgresExecutionRepository', () => {
     ).rejects.toThrow('Worker ID cannot be empty');
   });
 
+  describe('reclaimExecution', () => {
+    it('reclaims a RUNNING execution and returns updated ownership', async () => {
+      const id = randomUUID();
+
+      await repository.createExecution({
+        id,
+        workflowId: 'reclaim-running',
+        status: 'RUNNING',
+        currentStep: 2,
+        context: { userId: 101 },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      try {
+        const previous = await repository.claimExecution(id, 'old-worker');
+        const reclaimed = await repository.reclaimExecution(id, 'new-worker');
+
+        expect(previous?.fencingToken).toBe('1');
+
+        expect(reclaimed).not.toBeNull();
+        expect(reclaimed?.execution).toMatchObject({
+          id,
+          workflowId: 'reclaim-running',
+          status: 'RUNNING',
+          currentStep: 2,
+          context: { userId: 101 },
+        });
+
+        expect(reclaimed?.ownership).toEqual({
+          workerId: 'new-worker',
+          fencingToken: '2',
+        });
+
+        const result = await pool.query(
+          `SELECT worker_id, fencing_token::text AS fencing_token
+           FROM workflow_executions
+           WHERE id = $1`,
+          [id]
+        );
+
+        expect(result.rows[0]).toEqual({
+          worker_id: 'new-worker',
+          fencing_token: '2',
+        });
+      } finally {
+        await pool.query(
+          'DELETE FROM workflow_executions WHERE id = $1',
+          [id]
+        );
+      }
+    });
+
+    it('returns null for missing executions', async () => {
+      await expect(
+        repository.reclaimExecution(randomUUID(), 'recovery-worker')
+      ).resolves.toBeNull();
+    });
+
+    it('returns null for executions that are not RUNNING', async () => {
+      const statuses = [
+        'PENDING',
+        'COMPLETED',
+        'FAILED',
+        'CANCELLED',
+      ] as const;
+
+      const ids = statuses.map(() => randomUUID());
+
+      try {
+        for (let index = 0; index < statuses.length; index++) {
+          await repository.createExecution({
+            id: ids[index],
+            workflowId: `reclaim-${statuses[index].toLowerCase()}`,
+            status: statuses[index],
+            currentStep: 0,
+            context: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
+        }
+
+        for (const id of ids) {
+          await expect(
+            repository.reclaimExecution(id, 'recovery-worker')
+          ).resolves.toBeNull();
+        }
+      } finally {
+        for (const id of ids) {
+          await pool.query(
+            'DELETE FROM workflow_executions WHERE id = $1',
+            [id]
+          );
+        }
+      }
+    });
+
+    it('rejects an empty worker ID', async () => {
+      await expect(
+        repository.reclaimExecution(randomUUID(), '  ')
+      ).rejects.toThrow('Worker ID cannot be empty');
+    });
+
+    it('serializes concurrent recovery transfers with distinct fencing tokens', async () => {
+      const id = randomUUID();
+
+      await repository.createExecution({
+        id,
+        workflowId: 'concurrent-recovery',
+        status: 'RUNNING',
+        currentStep: 0,
+        context: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      try {
+        const claims = await Promise.all([
+          repository.reclaimExecution(id, 'recovery-worker-1'),
+          repository.reclaimExecution(id, 'recovery-worker-2'),
+        ]);
+
+        expect(claims).not.toContain(null);
+
+        const tokens = claims
+          .map((claim) => claim!.ownership.fencingToken)
+          .sort();
+
+        expect(tokens).toEqual(['1', '2']);
+
+        const latestClaim = claims.find(
+          (claim) => claim?.ownership.fencingToken === '2'
+        );
+
+        const result = await pool.query(
+          `SELECT worker_id, fencing_token::text AS fencing_token
+           FROM workflow_executions
+           WHERE id = $1`,
+          [id]
+        );
+
+        expect(result.rows[0]).toEqual({
+          worker_id: latestClaim!.ownership.workerId,
+          fencing_token: '2',
+        });
+      } finally {
+        await pool.query(
+          'DELETE FROM workflow_executions WHERE id = $1',
+          [id]
+        );
+      }
+    });
+
+    it('rejects writes using the previous ownership after recovery', async () => {
+      const id = randomUUID();
+
+      await repository.createExecution({
+        id,
+        workflowId: 'stale-recovery-owner',
+        status: 'RUNNING',
+        currentStep: 0,
+        context: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const stepId = randomUUID();
+
+      try {
+        const oldOwnership = await repository.claimExecution(
+          id,
+          'old-worker'
+        );
+
+        expect(oldOwnership).not.toBeNull();
+
+        const step: StepExecution = {
+          id: stepId,
+          executionId: id,
+          stepId: 'stale-step',
+          stepName: 'Stale Owner Test',
+          status: 'PENDING',
+          input: {},
+          retryCount: 0,
+        };
+
+        await repository.createStepExecution(step, oldOwnership!);
+
+        const reclaimed = await repository.reclaimExecution(
+          id,
+          'recovery-worker'
+        );
+
+        expect(reclaimed?.ownership.fencingToken).toBe('2');
+
+        await expect(
+          repository.markStepRunning(
+            id,
+            'stale-step',
+            {},
+            oldOwnership!
+          )
+        ).rejects.toThrow();
+      } finally {
+        await pool.query(
+          'DELETE FROM workflow_executions WHERE id = $1',
+          [id]
+        );
+      }
+    });
+  });
+
   it('increments fencing tokens across sequential ownership claims', async () => {
     const id = randomUUID();
 
@@ -1376,6 +1588,207 @@ describe('PostgresExecutionRepository', () => {
     } finally {
       await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
     }
+  });
+
+
+  describe('recoverRunningStep', () => {
+    async function createRunningStep(
+      workflowId: string,
+      stepStatus: 'RUNNING' | 'PENDING' | 'COMPLETED' = 'RUNNING',
+    ) {
+      const id = randomUUID();
+      const stepDatabaseId = randomUUID();
+      const input = { userId: 42, operation: 'create-user' };
+
+      await repository.createExecution({
+        id,
+        workflowId,
+        status: 'RUNNING',
+        currentStep: 0,
+        context: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      const ownership = await claimOwnership(id);
+
+      const common = {
+        id: stepDatabaseId,
+        executionId: id,
+        stepId: 'recovery-step',
+        stepName: 'Recovery Step',
+        input,
+        retryCount: 2,
+      };
+
+      if (stepStatus === 'COMPLETED') {
+        await repository.createStepExecution({
+          ...common,
+          status: 'COMPLETED',
+          output: { success: true },
+          startedAt: new Date(),
+          completedAt: new Date(),
+        }, ownership);
+      } else if (stepStatus === 'RUNNING') {
+        await repository.createStepExecution({
+          ...common,
+          status: 'RUNNING',
+          startedAt: new Date(),
+        }, ownership);
+      } else {
+        await repository.createStepExecution({
+          ...common,
+          status: 'PENDING',
+        }, ownership);
+      }
+
+      return { id, stepDatabaseId, input, ownership };
+    }
+
+    it('recovers a RUNNING step and increments its retry count', async () => {
+      const fixture = await createRunningStep('recover-running-step');
+
+      try {
+        const retryCount = await repository.recoverRunningStep(
+          fixture.id,
+          'recovery-step',
+          fixture.ownership,
+        );
+
+        expect(retryCount).toBe(3);
+
+        const saved = (await repository.findStepExecutions(fixture.id))[0];
+
+        expect(saved.status).toBe('RUNNING');
+        expect(saved.retryCount).toBe(3);
+
+        if (saved.status === 'RUNNING') {
+          expect(saved.error).toContain('interrupted by worker failure');
+        }
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [fixture.id]);
+      }
+    });
+
+    it('preserves the original step ID and input during recovery', async () => {
+      const fixture = await createRunningStep('recover-preserves-step');
+
+      try {
+        await repository.recoverRunningStep(
+          fixture.id,
+          'recovery-step',
+          fixture.ownership,
+        );
+
+        const saved = (await repository.findStepExecutions(fixture.id))[0];
+
+        expect(saved.id).toBe(fixture.stepDatabaseId);
+        expect(saved.input).toEqual(fixture.input);
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [fixture.id]);
+      }
+    });
+
+    it('rejects recovery of a PENDING step without modifying it', async () => {
+      const fixture = await createRunningStep(
+        'recover-pending-step',
+        'PENDING',
+      );
+
+      try {
+        await expect(
+          repository.recoverRunningStep(
+            fixture.id,
+            'recovery-step',
+            fixture.ownership,
+          ),
+        ).rejects.toThrow();
+
+        const saved = (await repository.findStepExecutions(fixture.id))[0];
+
+        expect(saved.status).toBe('PENDING');
+        expect(saved.retryCount).toBe(2);
+        expect(saved.input).toEqual(fixture.input);
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [fixture.id]);
+      }
+    });
+
+    it('rejects recovery of a COMPLETED step without modifying it', async () => {
+      const fixture = await createRunningStep(
+        'recover-completed-step',
+        'COMPLETED',
+      );
+
+      try {
+        await expect(
+          repository.recoverRunningStep(
+            fixture.id,
+            'recovery-step',
+            fixture.ownership,
+          ),
+        ).rejects.toThrow();
+
+        const saved = (await repository.findStepExecutions(fixture.id))[0];
+
+        expect(saved.status).toBe('COMPLETED');
+        expect(saved.retryCount).toBe(2);
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [fixture.id]);
+      }
+    });
+
+    it('rejects recovery using stale ownership', async () => {
+      const fixture = await createRunningStep('recover-stale-owner');
+
+      try {
+        const reclaimed = await repository.reclaimExecution(
+          fixture.id,
+          'replacement-worker',
+        );
+
+        expect(reclaimed).not.toBeNull();
+
+        await expect(
+          repository.recoverRunningStep(
+            fixture.id,
+            'recovery-step',
+            fixture.ownership,
+          ),
+        ).rejects.toThrow();
+
+        const saved = (await repository.findStepExecutions(fixture.id))[0];
+
+        expect(saved.status).toBe('RUNNING');
+        expect(saved.retryCount).toBe(2);
+        expect(reclaimed?.ownership.fencingToken).toBe('2');
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [fixture.id]);
+      }
+    });
+
+    it('rejects recovery after workflow cancellation', async () => {
+      const fixture = await createRunningStep('recover-cancelled-workflow');
+
+      try {
+        await repository.cancelExecution(fixture.id);
+
+        await expect(
+          repository.recoverRunningStep(
+            fixture.id,
+            'recovery-step',
+            fixture.ownership,
+          ),
+        ).rejects.toThrow();
+
+        const saved = (await repository.findStepExecutions(fixture.id))[0];
+
+        expect(saved.status).toBe('CANCELLED');
+        expect(saved.retryCount).toBe(2);
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [fixture.id]);
+      }
+    });
   });
 
 

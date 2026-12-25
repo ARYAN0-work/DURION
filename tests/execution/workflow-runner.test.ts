@@ -80,6 +80,10 @@ function createMockRepository(): ExecutionRepository {
         fencingToken: '1',
       };
     },
+    async reclaimExecution() {
+      return null;
+    },
+
     async createExecution() {},
     async findExecutionById() {
       return null;
@@ -92,6 +96,9 @@ function createMockRepository(): ExecutionRepository {
     async completeStep() {},
     async completeExecution() {},
     async cancelExecution() {},
+    async recoverRunningStep() {
+      return 1;
+    },
     async recordStepRetry() {
       return 1;
     },

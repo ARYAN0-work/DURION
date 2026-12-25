@@ -96,6 +96,80 @@ export class PostgresExecutionRepository
     };
   }
 
+  async reclaimExecution(
+    executionId: string,
+    workerId: string
+  ): Promise<ClaimedExecution | null> {
+    if (!workerId.trim()) {
+      throw new Error('Worker ID cannot be empty');
+    }
+
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const executionResult = await client.query(
+        `SELECT status
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (
+        executionResult.rowCount !== 1 ||
+        executionResult.rows[0].status !== 'RUNNING'
+      ) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+
+      const result = await client.query(
+        `UPDATE workflow_executions
+         SET worker_id = $2,
+             fencing_token = fencing_token + 1,
+             updated_at = NOW()
+         WHERE id = $1
+           AND status = 'RUNNING'
+         RETURNING *, fencing_token::text AS fencing_token`,
+        [executionId, workerId]
+      );
+
+      if (result.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+
+      const row = result.rows[0];
+
+      const claimed: ClaimedExecution = {
+        execution: {
+          id: row.id,
+          workflowId: row.workflow_id,
+          status: row.status,
+          currentStep: row.current_step,
+          context: row.context,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        },
+        ownership: {
+          workerId: row.worker_id,
+          fencingToken: row.fencing_token,
+        },
+      };
+
+      await client.query('COMMIT');
+
+      return claimed;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async claimExecution(
     executionId: string,
     workerId: string
@@ -426,6 +500,57 @@ export class PostgresExecutionRepository
       if (stepResult.rowCount !== 1) {
         throw new Error(
           `Step ${stepId} not found or cannot record retry`
+        );
+      }
+
+      const retryCount = Number(stepResult.rows[0].retry_count);
+
+      await client.query('COMMIT');
+
+      return retryCount;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async recoverRunningStep(
+    executionId: string,
+    stepId: string,
+    ownership: ExecutionOwnership
+  ): Promise<number> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      await this.lockExecutionWithOwnership(
+        client,
+        executionId,
+        ownership
+      );
+
+      const stepResult = await client.query(
+        `UPDATE step_executions
+         SET retry_count = retry_count + 1,
+             error = $3,
+             started_at = NOW()
+         WHERE execution_id = $1
+           AND step_id = $2
+           AND status = 'RUNNING'
+         RETURNING retry_count`,
+        [
+          executionId,
+          stepId,
+          'Step interrupted by worker failure; recovered by a new worker',
+        ]
+      );
+
+      if (stepResult.rowCount !== 1) {
+        throw new Error(
+          `Step ${stepId} not found or cannot be recovered`
         );
       }
 

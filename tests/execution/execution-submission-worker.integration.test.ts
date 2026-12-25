@@ -41,6 +41,10 @@ function createInMemoryRepository() {
   const steps = new Map<string, StepExecution>();
 
   const repository: ExecutionRepository = {
+    async reclaimExecution() {
+      return null;
+    },
+
     async createExecution(execution) {
       executions.set(execution.id, structuredClone(execution));
     },
@@ -127,6 +131,9 @@ function createInMemoryRepository() {
       execution.status = 'CANCELLED';
     },
 
+    async recoverRunningStep() {
+      return 1;
+    },
     async recordStepRetry() {
       return 1;
     },
