@@ -4,17 +4,29 @@ import type {
   StepExecution,
 } from '../../domain/execution/execution.types.js';
 
+export interface ClaimedExecution {
+  execution: WorkflowExecution;
+  ownership: ExecutionOwnership;
+}
+
 export interface ExecutionRepository {
   claimExecution(
     executionId: string,
     workerId: string
   ): Promise<ExecutionOwnership | null>;
 
+  claimPendingExecution(
+    executionId: string,
+    workerId: string
+  ): Promise<ClaimedExecution | null>;
+
   createExecution(execution: WorkflowExecution): Promise<void>;
 
   findExecutionById(
     id: string
   ): Promise<WorkflowExecution | null>;
+
+  findPendingExecutions(limit: number): Promise<WorkflowExecution[]>;
 
   createStepExecution(step: StepExecution, ownership: ExecutionOwnership): Promise<void>;
 
