@@ -7,6 +7,7 @@ import { RedisService } from './redis-service.js';
 
 export class RedisExecutionLeaseManager implements ExecutionLeaseManager {
   private readonly keyPrefix = 'durion:execution:';
+  readonly renewalIntervalMs: number;
   
   constructor(
     private readonly redis: RedisService,
@@ -15,6 +16,8 @@ export class RedisExecutionLeaseManager implements ExecutionLeaseManager {
     if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0) {
       throw new Error('Execution lease TTL must be a positive integer');
     }
+
+    this.renewalIntervalMs = Math.max(1, Math.floor(ttlSeconds * 1000 / 3));
   }
 
   private getLeaseKey(executionId: string): string {
