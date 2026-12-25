@@ -12,6 +12,7 @@ import type {
 
 import type {
   ExecutionRepository,
+  ClaimedExecution,
 } from '../../application/ports/execution.repository.js';
 
 export class PostgresExecutionRepository
@@ -49,6 +50,51 @@ export class PostgresExecutionRepository
     }
   }
 
+
+  async claimPendingExecution(
+    executionId: string,
+    workerId: string
+  ): Promise<ClaimedExecution | null> {
+    if (!workerId.trim()) {
+      throw new Error('Worker ID cannot be empty');
+    }
+
+    const result = await this.pool.query(
+      `
+        UPDATE workflow_executions
+        SET status = 'RUNNING',
+            worker_id = $2,
+            fencing_token = fencing_token + 1,
+            updated_at = NOW()
+        WHERE id = $1
+          AND status = 'PENDING'
+        RETURNING *, fencing_token::text AS fencing_token
+      `,
+      [executionId, workerId]
+    );
+
+    if (result.rowCount !== 1) {
+      return null;
+    }
+
+    const row = result.rows[0];
+
+    return {
+      execution: {
+        id: row.id,
+        workflowId: row.workflow_id,
+        status: row.status,
+        currentStep: row.current_step,
+        context: row.context,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      },
+      ownership: {
+        workerId: row.worker_id,
+        fencingToken: row.fencing_token,
+      },
+    };
+  }
 
   async claimExecution(
     executionId: string,
@@ -148,6 +194,35 @@ export class PostgresExecutionRepository
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
+  }
+
+  async findPendingExecutions(
+    limit: number
+  ): Promise<WorkflowExecution[]> {
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new Error('Execution query limit must be a positive integer');
+    }
+
+    const result = await this.pool.query(
+      `
+        SELECT *
+        FROM workflow_executions
+        WHERE status = 'PENDING'
+        ORDER BY created_at ASC, id ASC
+        LIMIT $1
+      `,
+      [limit]
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      workflowId: row.workflow_id,
+      status: row.status,
+      currentStep: row.current_step,
+      context: row.context,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
   }
 
   async createStepExecution(
