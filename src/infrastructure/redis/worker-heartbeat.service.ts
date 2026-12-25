@@ -1,6 +1,7 @@
+import type { WorkerHeartbeat } from '../../application/ports/worker-heartbeat.js';
 import { RedisService } from './redis-service.js';
 
-export class WorkerHeartbeatService {
+export class WorkerHeartbeatService implements WorkerHeartbeat {
   private readonly keyPrefix = 'durion:worker:';
 
   constructor(
