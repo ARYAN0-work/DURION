@@ -21,6 +21,11 @@ import type {
   ExecutionRepository,
 } from '../ports/execution.repository.js';
 import type { ExecutionLeaseManager } from '../ports/execution-lease-manager.js';
+import type { ExecutionLease } from '../../domain/execution/execution-lease.js';
+import type { ExecutionOwnership } from '../../domain/execution/execution-ownership.js';
+import type {
+  WorkflowExecution as WorkflowExecutionSnapshot,
+} from '../../domain/execution/execution.types.js';
 import { ExecutionLeaseLostError } from '../../domain/execution/execution-lease-lost-error.js';
 
 export interface WorkflowExecutionOptions {
@@ -104,8 +109,6 @@ export class WorkflowRunner {
   ): Promise<WorkflowExecutionResult<TContext>> {
     const executionId = this.idGenerator.generate();
     const context = cloneExecutionContext(initialContext);
-    let currentContext = context;
-
     const now = this.clock.now();
 
     const execution = new WorkflowExecution({
@@ -118,7 +121,6 @@ export class WorkflowRunner {
       updatedAt: now,
     }, this.clock);
 
-    // Acquire the distributed lease before claiming PostgreSQL ownership.
     const lease = await this.leaseManager.acquire(
       executionId,
       this.workerId,
@@ -127,6 +129,104 @@ export class WorkflowRunner {
     if (!lease) {
       throw new Error(`Execution ${executionId} is already leased`);
     }
+
+    return this.executeClaimed(
+      workflow,
+      execution,
+      context,
+      lease,
+      options,
+      async (assertLeaseActive) => {
+        execution.start();
+
+        await this.repository.createExecution(execution.toSnapshot());
+
+        assertLeaseActive();
+
+        const ownership = await this.repository.claimExecution(
+          executionId,
+          this.workerId,
+        );
+
+        assertLeaseActive();
+
+        if (!ownership) {
+          throw new Error(`Execution ${executionId} could not be claimed`);
+        }
+
+        return ownership;
+      },
+    );
+  }
+
+  async executeExisting<TContext extends Record<string, unknown>>(
+    workflow: WorkflowDefinition<TContext>,
+    executionSnapshot: WorkflowExecutionSnapshot,
+    ownership: ExecutionOwnership,
+    lease: ExecutionLease,
+    options: WorkflowExecutionOptions = {},
+  ): Promise<WorkflowExecutionResult<TContext>> {
+    const execution = new WorkflowExecution({
+      id: executionSnapshot.id,
+      workflowId: executionSnapshot.workflowId,
+      status: executionSnapshot.status,
+      currentStep: executionSnapshot.currentStep,
+      context: executionSnapshot.context,
+      createdAt: executionSnapshot.createdAt,
+      updatedAt: executionSnapshot.updatedAt,
+    }, this.clock);
+
+    const currentContext = cloneExecutionContext(
+      executionSnapshot.context as TContext,
+    );
+
+    return this.executeClaimed(
+      workflow,
+      execution,
+      currentContext,
+      lease,
+      options,
+      async () => {
+        if (execution.status !== 'RUNNING') {
+          throw new Error(
+            `Cannot execute existing execution ${execution.id} ` +
+            `with status ${execution.status}`,
+          );
+        }
+
+        if (execution.workflowId !== workflow.id) {
+          throw new Error(
+            `Workflow mismatch for execution ${execution.id}: ` +
+            `expected ${execution.workflowId}, received ${workflow.id}`,
+          );
+        }
+
+        if (
+          lease.executionId !== execution.id ||
+          lease.workerId !== ownership.workerId
+        ) {
+          throw new Error(
+            `Lease does not match ownership for execution ${execution.id}`,
+          );
+        }
+
+        return ownership;
+      },
+    );
+  }
+
+  private async executeClaimed<TContext extends Record<string, unknown>>(
+    workflow: WorkflowDefinition<TContext>,
+    execution: WorkflowExecution,
+    initialContext: TContext,
+    lease: ExecutionLease,
+    options: WorkflowExecutionOptions,
+    initialize: (
+      assertLeaseActive: () => void,
+    ) => Promise<ExecutionOwnership>,
+  ): Promise<WorkflowExecutionResult<TContext>> {
+    const executionId = execution.id;
+    let currentContext = initialContext;
 
     const leaseLossController = new AbortController();
     const leaseLostError = new ExecutionLeaseLostError(executionId);
@@ -162,7 +262,6 @@ export class WorkflowRunner {
             markLeaseLost();
           }
         } catch {
-          // If ownership cannot be confirmed, stop processing conservatively.
           markLeaseLost();
         }
       })().finally(() => {
@@ -171,22 +270,9 @@ export class WorkflowRunner {
     }, this.leaseManager.renewalIntervalMs);
 
     try {
-      execution.start();
-
-      await this.repository.createExecution(execution.toSnapshot());
+      const ownership = await initialize(assertLeaseActive);
 
       assertLeaseActive();
-
-      const ownership = await this.repository.claimExecution(
-        executionId,
-        this.workerId,
-      );
-
-      assertLeaseActive();
-
-      if (!ownership) {
-        throw new Error(`Execution ${executionId} could not be claimed`);
-      }
 
       const cancelExecution = async (): Promise<
         WorkflowExecutionResult<TContext>

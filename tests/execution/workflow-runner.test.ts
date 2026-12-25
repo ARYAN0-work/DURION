@@ -13,6 +13,7 @@ import type { Clock } from '../../src/domain/clock.js';
 import type { IdGenerator } from '../../src/application/ports/id-generator.js';
 import type { ExecutionLeaseManager } from '../../src/application/ports/execution-lease-manager.js';
 import type { ExecutionLease } from '../../src/domain/execution/execution-lease.js';
+import type { ExecutionOwnership } from '../../src/domain/execution/execution-ownership.js';
 import { ExecutionLeaseLostError } from '../../src/domain/execution/execution-lease-lost-error.js';
 
 let generatedId = 0;
@@ -1779,6 +1780,292 @@ describe('WorkflowRunner', () => {
     expect(cancelExecution).not.toHaveBeenCalled();
     expect(failStep).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+
+
+  describe('executeExisting', () => {
+    const workerId = `test-worker-${process.pid}`;
+
+    function createRunningSnapshot(
+      workflowId: string,
+      overrides: Partial<{
+        id: string;
+        status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED';
+      }> = {},
+    ) {
+      const now = fakeClock.now();
+
+      return {
+        id: overrides.id ?? 'existing-execution-1',
+        workflowId,
+        status: overrides.status ?? 'RUNNING' as const,
+        currentStep: 0,
+        context: {
+          name: 'Aryan',
+          email: 'aryan@example.com',
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+
+    function createLease(executionId: string): ExecutionLease {
+      return {
+        executionId,
+        workerId,
+        leaseToken: 'existing-lease-token',
+      };
+    }
+
+    const ownership: ExecutionOwnership = {
+      workerId,
+      fencingToken: '7',
+    };
+
+    it('should execute an already-claimed RUNNING execution without creating or claiming it again', async () => {
+      const repository = createMockRepository();
+      const createExecution = vi.spyOn(repository, 'createExecution');
+      const claimExecution = vi.spyOn(repository, 'claimExecution');
+      const acquire = vi.spyOn(fakeLeaseManager, 'acquire');
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'existing-workflow',
+        'Existing Workflow',
+        [{
+          id: 'noop',
+          name: 'No-op',
+          async execute(context) {
+            return {
+              ...context,
+              userId: 'existing-user',
+            };
+          },
+        }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+      const result = await createWorkflowRunner(
+        repository,
+        fakeClock,
+        fakeIdGenerator,
+      ).executeExisting(
+        workflow,
+        snapshot,
+        ownership,
+        createLease(snapshot.id),
+      );
+
+      expect(result).toEqual({
+        executionId: snapshot.id,
+        workflowId: workflow.id,
+        status: 'COMPLETED',
+        context: {
+          name: 'Aryan',
+          email: 'aryan@example.com',
+          userId: 'existing-user',
+        },
+      });
+
+      expect(createExecution).not.toHaveBeenCalled();
+      expect(claimExecution).not.toHaveBeenCalled();
+      expect(acquire).not.toHaveBeenCalled();
+    });
+
+    it('should release the supplied lease after successful execution', async () => {
+      const repository = createMockRepository();
+      const release = vi.fn(async () => true);
+
+      const leaseManager: ExecutionLeaseManager = {
+        renewalIntervalMs: 10_000,
+        async acquire() {
+          return null;
+        },
+        async renew() {
+          return true;
+        },
+        release,
+      };
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'existing-release',
+        'Existing Release',
+        [{
+          id: 'noop',
+          name: 'No-op',
+          async execute(context) {
+            return context;
+          },
+        }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+      const lease = createLease(snapshot.id);
+
+      const result = await createWorkflowRunner(
+        repository,
+        fakeClock,
+        fakeIdGenerator,
+        undefined,
+        undefined,
+        leaseManager,
+      ).executeExisting(workflow, snapshot, ownership, lease);
+
+      expect(result.status).toBe('COMPLETED');
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledWith(lease);
+    });
+
+    it('should reject an execution that is not RUNNING and release its lease', async () => {
+      const repository = createMockRepository();
+      const release = vi.fn(async () => true);
+
+      const leaseManager: ExecutionLeaseManager = {
+        renewalIntervalMs: 10_000,
+        async acquire() {
+          return null;
+        },
+        async renew() {
+          return true;
+        },
+        release,
+      };
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'existing-invalid-status',
+        'Existing Invalid Status',
+        [
+          {
+            id: 'validation-step',
+            name: 'Validation Step',
+            async execute(context) {
+              return context;
+            },
+          },
+        ],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id, {
+        status: 'PENDING',
+      });
+
+      await expect(
+        createWorkflowRunner(
+          repository,
+          fakeClock,
+          fakeIdGenerator,
+          undefined,
+          undefined,
+          leaseManager,
+        ).executeExisting(
+          workflow,
+          snapshot,
+          ownership,
+          createLease(snapshot.id),
+        ),
+      ).rejects.toThrow('with status PENDING');
+
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('should reject a workflow ID mismatch and release its lease', async () => {
+      const repository = createMockRepository();
+      const release = vi.fn(async () => true);
+
+      const leaseManager: ExecutionLeaseManager = {
+        renewalIntervalMs: 10_000,
+        async acquire() {
+          return null;
+        },
+        async renew() {
+          return true;
+        },
+        release,
+      };
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'registered-workflow',
+        'Registered Workflow',
+        [
+          {
+            id: 'validation-step',
+            name: 'Validation Step',
+            async execute(context) {
+              return context;
+            },
+          },
+        ],
+      );
+
+      const snapshot = createRunningSnapshot('different-workflow');
+
+      await expect(
+        createWorkflowRunner(
+          repository,
+          fakeClock,
+          fakeIdGenerator,
+          undefined,
+          undefined,
+          leaseManager,
+        ).executeExisting(
+          workflow,
+          snapshot,
+          ownership,
+          createLease(snapshot.id),
+        ),
+      ).rejects.toThrow('Workflow mismatch');
+
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+
+    it('should reject a lease belonging to another worker and release it', async () => {
+      const repository = createMockRepository();
+      const release = vi.fn(async () => true);
+
+      const leaseManager: ExecutionLeaseManager = {
+        renewalIntervalMs: 10_000,
+        async acquire() {
+          return null;
+        },
+        async renew() {
+          return true;
+        },
+        release,
+      };
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'existing-worker-mismatch',
+        'Existing Worker Mismatch',
+        [
+          {
+            id: 'validation-step',
+            name: 'Validation Step',
+            async execute(context) {
+              return context;
+            },
+          },
+        ],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+      const lease = {
+        ...createLease(snapshot.id),
+        workerId: 'another-worker',
+      };
+
+      await expect(
+        createWorkflowRunner(
+          repository,
+          fakeClock,
+          fakeIdGenerator,
+          undefined,
+          undefined,
+          leaseManager,
+        ).executeExisting(workflow, snapshot, ownership, lease),
+      ).rejects.toThrow('Lease does not match ownership');
+
+      expect(release).toHaveBeenCalledTimes(1);
+    });
   });
 
 });
