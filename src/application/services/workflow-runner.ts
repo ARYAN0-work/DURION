@@ -20,6 +20,8 @@ import { StepExecutor } from './step-executor.js';
 import type {
   ExecutionRepository,
 } from '../ports/execution.repository.js';
+import type { ExecutionLeaseManager } from '../ports/execution-lease-manager.js';
+import { ExecutionLeaseLostError } from '../../domain/execution/execution-lease-lost-error.js';
 
 export interface WorkflowExecutionOptions {
   readonly signal?: AbortSignal;
@@ -84,10 +86,16 @@ export class WorkflowRunner {
     private readonly repository: ExecutionRepository,
     private readonly clock: Clock,
     private readonly idGenerator: IdGenerator,
+    private readonly leaseManager: ExecutionLeaseManager,
     private readonly scheduler: WorkflowScheduler = new WorkflowScheduler(),
     private readonly stepExecutor: StepExecutor = new StepExecutor(),
     private readonly workerId = `worker-${process.pid}`,
-  ) {}
+  ) {
+    if (!Number.isInteger(leaseManager.renewalIntervalMs) ||
+        leaseManager.renewalIntervalMs <= 0) {
+      throw new Error('Execution lease renewal interval must be positive');
+    }
+  }
 
   async execute<TContext extends Record<string, unknown>>(
     workflow: WorkflowDefinition<TContext>,
@@ -95,7 +103,8 @@ export class WorkflowRunner {
     options: WorkflowExecutionOptions = {},
   ): Promise<WorkflowExecutionResult<TContext>> {
     const executionId = this.idGenerator.generate();
-    let context = cloneExecutionContext(initialContext);
+    const context = cloneExecutionContext(initialContext);
+    let currentContext = context;
 
     const now = this.clock.now();
 
@@ -109,212 +118,313 @@ export class WorkflowRunner {
       updatedAt: now,
     }, this.clock);
 
-    execution.start();
-
-    await this.repository.createExecution(
-      execution.toSnapshot(),
-    );
-
-    const ownership = await this.repository.claimExecution(
+    // Acquire the distributed lease before claiming PostgreSQL ownership.
+    const lease = await this.leaseManager.acquire(
       executionId,
       this.workerId,
     );
 
-    if (!ownership) {
-      throw new Error(`Execution ${executionId} could not be claimed`);
+    if (!lease) {
+      throw new Error(`Execution ${executionId} is already leased`);
     }
 
-    const cancelExecution = async (): Promise<
-      WorkflowExecutionResult<TContext>
-    > => {
-      execution.cancel();
+    const leaseLossController = new AbortController();
+    const leaseLostError = new ExecutionLeaseLostError(executionId);
 
-      await this.repository.cancelExecution(executionId);
+    let leaseLost = false;
+    let renewalInFlight: Promise<void> | undefined;
 
-      return {
-        executionId,
-        workflowId: workflow.id,
-        status: 'CANCELLED',
-        context,
-      };
+    const markLeaseLost = (): void => {
+      if (leaseLost) return;
+
+      leaseLost = true;
+      leaseLossController.abort(leaseLostError);
     };
 
-    const completedStepIds = new Set<string>();
-
-    while (completedStepIds.size < workflow.steps.length) {
-      if (options.signal?.aborted) {
-        return cancelExecution();
+    const assertLeaseActive = (): void => {
+      if (leaseLost) {
+        throw leaseLostError;
       }
+    };
 
-      const readySteps = this.scheduler.getReadySteps(
-        workflow.steps,
-        completedStepIds,
-      );
+    const workflowSignal = options.signal
+      ? AbortSignal.any([options.signal, leaseLossController.signal])
+      : leaseLossController.signal;
 
-      const step = readySteps[0];
+    const renewalTimer = setInterval(() => {
+      if (leaseLost || renewalInFlight) return;
 
-      if (!step) {
-        throw new Error(
-          'Workflow scheduler could not find an eligible step. ' +
-          'The workflow may contain unresolved dependencies.',
-        );
-      }
-
-      const stepExecution = new StepExecutionEntity({
-        id: this.idGenerator.generate(),
-        executionId,
-        stepId: step.id,
-        stepName: step.name,
-        retryCount: 0,
-        input: context,
-      }, this.clock);
-
-      await this.repository.createStepExecution(
-        stepExecution.toSnapshot(),
-        ownership,
-      );
-
-      if (options.signal?.aborted) {
-        return cancelExecution();
-      }
-
-      stepExecution.start();
-
-      await this.repository.markStepRunning(
-        executionId,
-        step.id,
-        context,
-        ownership,
-      );
-
-      if (options.signal?.aborted) {
-        return cancelExecution();
-      }
-
-      let updatedContext!: TContext;
-
-      while (true) {
-        let attemptError: unknown;
-        let attemptSucceeded = false;
-
+      renewalInFlight = (async () => {
         try {
-          updatedContext = await this.stepExecutor.execute(
-            step,
-            context,
-            options.signal,
-          );
+          const renewed = await this.leaseManager.renew(lease);
 
-          attemptSucceeded = true;
-        } catch (error) {
-          attemptError = error;
+          if (!renewed) {
+            markLeaseLost();
+          }
+        } catch {
+          // If ownership cannot be confirmed, stop processing conservatively.
+          markLeaseLost();
         }
+      })().finally(() => {
+        renewalInFlight = undefined;
+      });
+    }, this.leaseManager.renewalIntervalMs);
 
-        // A step may resolve even after its signal was aborted.
+    try {
+      execution.start();
+
+      await this.repository.createExecution(execution.toSnapshot());
+
+      assertLeaseActive();
+
+      const ownership = await this.repository.claimExecution(
+        executionId,
+        this.workerId,
+      );
+
+      assertLeaseActive();
+
+      if (!ownership) {
+        throw new Error(`Execution ${executionId} could not be claimed`);
+      }
+
+      const cancelExecution = async (): Promise<
+        WorkflowExecutionResult<TContext>
+      > => {
+        assertLeaseActive();
+
+        execution.cancel();
+        await this.repository.cancelExecution(executionId);
+
+        assertLeaseActive();
+
+        return {
+          executionId,
+          workflowId: workflow.id,
+          status: 'CANCELLED',
+          context: currentContext,
+        };
+      };
+
+      const completedStepIds = new Set<string>();
+
+      while (completedStepIds.size < workflow.steps.length) {
+        assertLeaseActive();
+
         if (options.signal?.aborted) {
-          return cancelExecution();
+          return await cancelExecution();
         }
 
-        if (attemptSucceeded) {
-          break;
+        const readySteps = this.scheduler.getReadySteps(
+          workflow.steps,
+          completedStepIds,
+        );
+
+        const step = readySteps[0];
+
+        if (!step) {
+          throw new Error(
+            'Workflow scheduler could not find an eligible step. ' +
+            'The workflow may contain unresolved dependencies.',
+          );
         }
 
-        const retryPolicy = step.retry;
+        const stepExecution = new StepExecutionEntity({
+          id: this.idGenerator.generate(),
+          executionId,
+          stepId: step.id,
+          stepName: step.name,
+          retryCount: 0,
+          input: currentContext,
+        }, this.clock);
 
-        const canRetry =
-          attemptError instanceof RetryableError &&
-          retryPolicy !== undefined &&
-          stepExecution.retryCount < retryPolicy.maxRetries;
+        assertLeaseActive();
 
-        if (!canRetry) {
+        await this.repository.createStepExecution(
+          stepExecution.toSnapshot(),
+          ownership,
+        );
+
+        assertLeaseActive();
+
+        if (options.signal?.aborted) {
+          return await cancelExecution();
+        }
+
+        stepExecution.start();
+
+        await this.repository.markStepRunning(
+          executionId,
+          step.id,
+          currentContext,
+          ownership,
+        );
+
+        assertLeaseActive();
+
+        if (options.signal?.aborted) {
+          return await cancelExecution();
+        }
+
+        let updatedContext!: TContext;
+
+        while (true) {
+          assertLeaseActive();
+
+          let attemptError: unknown;
+          let attemptSucceeded = false;
+
+          try {
+            updatedContext = await this.stepExecutor.execute(
+              step,
+              currentContext,
+              workflowSignal,
+            );
+
+            attemptSucceeded = true;
+          } catch (error) {
+            attemptError = error;
+          }
+
+          // Lease loss takes precedence over normal cancellation/failure.
+          assertLeaseActive();
+
+          if (options.signal?.aborted) {
+            return await cancelExecution();
+          }
+
+          if (attemptSucceeded) {
+            break;
+          }
+
+          const retryPolicy = step.retry;
+
+          const canRetry =
+            attemptError instanceof RetryableError &&
+            retryPolicy !== undefined &&
+            stepExecution.retryCount < retryPolicy.maxRetries;
+
+          if (!canRetry) {
+            const errorMessage =
+              attemptError instanceof Error
+                ? attemptError.message
+                : String(attemptError);
+
+            stepExecution.fail(errorMessage);
+            execution.fail();
+
+            assertLeaseActive();
+
+            await this.repository.failStep(
+              executionId,
+              step.id,
+              errorMessage,
+              ownership,
+            );
+
+            assertLeaseActive();
+
+            return {
+              executionId,
+              workflowId: workflow.id,
+              status: 'FAILED',
+              context: currentContext,
+              failedStepId: step.id,
+              error: attemptError,
+            };
+          }
+
           const errorMessage =
             attemptError instanceof Error
               ? attemptError.message
               : String(attemptError);
 
-          stepExecution.fail(errorMessage);
-          execution.fail();
+          assertLeaseActive();
 
-          await this.repository.failStep(
+          const retryCount = await this.repository.recordStepRetry(
             executionId,
             step.id,
             errorMessage,
             ownership,
           );
 
-          return {
-            executionId,
-            workflowId: workflow.id,
-            status: 'FAILED',
-            context,
-            failedStepId: step.id,
-            error: attemptError,
-          };
+          assertLeaseActive();
+
+          stepExecution.recordRetry(retryCount, errorMessage);
+
+          const delayMs = calculateBackoffDelay(
+            retryPolicy,
+            retryCount,
+          );
+
+          const shouldContinue = await waitForRetryDelay(
+            delayMs,
+            workflowSignal,
+          );
+
+          assertLeaseActive();
+
+          if (!shouldContinue || options.signal?.aborted) {
+            return await cancelExecution();
+          }
         }
 
-        const errorMessage =
-          attemptError instanceof Error
-            ? attemptError.message
-            : String(attemptError);
+        assertLeaseActive();
 
-        // PostgreSQL is authoritative for the retry count.
-        const retryCount = await this.repository.recordStepRetry(
-          executionId,
-          step.id,
-          errorMessage,
+        stepExecution.complete(updatedContext);
+
+        const nextStep = execution.currentStep + 1;
+
+        await this.repository.completeStep(
+          stepExecution.toSnapshot() as Extract<
+            StepExecution,
+            { status: 'COMPLETED' }
+          >,
+          nextStep,
+          updatedContext,
           ownership,
         );
 
-        stepExecution.recordRetry(retryCount, errorMessage);
+        assertLeaseActive();
 
-        const delayMs = calculateBackoffDelay(
-          retryPolicy,
-          retryCount,
-        );
+        execution.advanceStep(nextStep, updatedContext);
 
-        const shouldContinue = await waitForRetryDelay(
-          delayMs,
-          options.signal,
-        );
-
-        if (!shouldContinue) {
-          return cancelExecution();
-        }
+        currentContext = updatedContext;
+        completedStepIds.add(step.id);
       }
 
-      stepExecution.complete(updatedContext);
+      assertLeaseActive();
 
-      const nextStep = execution.currentStep + 1;
+      if (options.signal?.aborted) {
+        return await cancelExecution();
+      }
 
-      await this.repository.completeStep(
-        stepExecution.toSnapshot() as Extract<
-          StepExecution,
-          { status: 'COMPLETED' }
-        >,
-        nextStep,
-        updatedContext,
-        ownership,
-      );
+      execution.complete();
 
-      // Update in-memory state only after persistence succeeds.
-      execution.advanceStep(nextStep, updatedContext);
+      await this.repository.completeExecution(executionId, ownership);
 
-      context = updatedContext;
-      completedStepIds.add(step.id);
+      assertLeaseActive();
+
+      return {
+        executionId,
+        workflowId: workflow.id,
+        status: 'COMPLETED',
+        context: currentContext,
+      };
+    } finally {
+      clearInterval(renewalTimer);
+
+      // Do not release while an outstanding renewal is still running.
+      if (renewalInFlight) {
+        await renewalInFlight;
+      }
+
+      // Redis TTL provides eventual cleanup if release itself fails.
+      try {
+        await this.leaseManager.release(lease);
+      } catch {
+        // Do not mask the workflow's original result or error.
+      }
     }
-
-    if (options.signal?.aborted) {
-      return cancelExecution();
-    }
-
-    execution.complete();
-
-    await this.repository.completeExecution(executionId, ownership);
-
-    return {
-      executionId,
-      workflowId: workflow.id,
-      status: 'COMPLETED',
-      context,
-    };
   }
 }
