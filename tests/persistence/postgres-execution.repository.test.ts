@@ -70,6 +70,138 @@ describe('PostgresExecutionRepository', () => {
     await pool.end();
   });
 
+  it('atomically claims a pending execution and returns its ownership', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'atomic-pending-claim',
+      status: 'PENDING',
+      currentStep: 3,
+      context: { userId: 101 },
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      const claim = await repository.claimPendingExecution(id, 'worker-1');
+
+      expect(claim).not.toBeNull();
+      expect(claim?.execution).toMatchObject({
+        id,
+        workflowId: 'atomic-pending-claim',
+        status: 'RUNNING',
+        currentStep: 3,
+        context: { userId: 101 },
+      });
+
+      expect(claim?.ownership).toEqual({
+        workerId: 'worker-1',
+        fencingToken: '1',
+      });
+
+      const result = await pool.query(
+        `SELECT status, worker_id, fencing_token::text AS fencing_token
+         FROM workflow_executions
+         WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0]).toEqual({
+        status: 'RUNNING',
+        worker_id: 'worker-1',
+        fencing_token: '1',
+      });
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('allows only one worker to claim a pending execution concurrently', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'concurrent-pending-claim',
+      status: 'PENDING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      const claims = await Promise.all([
+        repository.claimPendingExecution(id, 'worker-1'),
+        repository.claimPendingExecution(id, 'worker-2'),
+      ]);
+
+      const successfulClaims = claims.filter((claim) => claim !== null);
+
+      expect(successfulClaims).toHaveLength(1);
+
+      const claim = successfulClaims[0]!;
+
+      expect(claim.ownership.fencingToken).toBe('1');
+
+      const result = await pool.query(
+        `SELECT status, worker_id, fencing_token::text AS fencing_token
+         FROM workflow_executions
+         WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0]).toEqual({
+        status: 'RUNNING',
+        worker_id: claim.ownership.workerId,
+        fencing_token: '1',
+      });
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('returns null when a pending execution is missing or no longer pending', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'already-running-claim',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await expect(
+        repository.claimPendingExecution(randomUUID(), 'worker-1')
+      ).resolves.toBeNull();
+
+      await expect(
+        repository.claimPendingExecution(id, 'worker-1')
+      ).resolves.toBeNull();
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('rejects an empty worker ID when claiming a pending execution', async () => {
+    await expect(
+      repository.claimPendingExecution(randomUUID(), '  ')
+    ).rejects.toThrow('Worker ID cannot be empty');
+  });
+
   it('increments fencing tokens across sequential ownership claims', async () => {
     const id = randomUUID();
 
@@ -195,6 +327,118 @@ describe('PostgresExecutionRepository', () => {
         'DELETE FROM workflow_executions WHERE id = $1',
         [cancelledId]
       );
+    }
+  });
+
+  it('discovers pending executions in oldest-first order and respects the limit', async () => {
+    const now = Date.now();
+
+    const executions: WorkflowExecution[] = [
+      {
+        id: randomUUID(),
+        workflowId: 'pending-discovery-oldest',
+        status: 'PENDING',
+        currentStep: 0,
+        context: { order: 1 },
+        createdAt: new Date(now - 3000),
+        updatedAt: new Date(now - 3000),
+      },
+      {
+        id: randomUUID(),
+        workflowId: 'pending-discovery-middle',
+        status: 'PENDING',
+        currentStep: 0,
+        context: { order: 2 },
+        createdAt: new Date(now - 2000),
+        updatedAt: new Date(now - 2000),
+      },
+      {
+        id: randomUUID(),
+        workflowId: 'pending-discovery-newest',
+        status: 'PENDING',
+        currentStep: 0,
+        context: { order: 3 },
+        createdAt: new Date(now - 1000),
+        updatedAt: new Date(now - 1000),
+      },
+      {
+        id: randomUUID(),
+        workflowId: 'pending-discovery-running',
+        status: 'RUNNING',
+        currentStep: 0,
+        context: {},
+        createdAt: new Date(now - 4000),
+        updatedAt: new Date(now - 4000),
+      },
+    ];
+
+    const ids = executions.map((execution) => execution.id);
+
+    try {
+      for (const execution of executions) {
+        await repository.createExecution(execution);
+      }
+
+      const discovered = await repository.findPendingExecutions(2);
+
+      expect(discovered).toHaveLength(2);
+      expect(discovered.map((execution) => execution.id)).toEqual([
+        executions[0].id,
+        executions[1].id,
+      ]);
+
+      expect(discovered.every((execution) => execution.status === 'PENDING')).toBe(true);
+
+      const databaseState = await pool.query(
+        `SELECT id, status, worker_id, fencing_token
+         FROM workflow_executions
+         WHERE id = ANY($1::uuid[])`,
+        [ids]
+      );
+
+      for (const row of databaseState.rows) {
+        const original = executions.find((execution) => execution.id === row.id);
+        expect(row.status).toBe(original?.status);
+        expect(row.worker_id).toBeNull();
+        expect(Number(row.fencing_token)).toBe(0);
+      }
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = ANY($1::uuid[])',
+        [ids]
+      );
+    }
+  });
+
+  it('returns an empty array when no pending executions exist', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'completed-discovery-test',
+      status: 'COMPLETED',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await expect(repository.findPendingExecutions(10)).resolves.toEqual([]);
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = $1',
+        [id]
+      );
+    }
+  });
+
+  it('rejects invalid pending execution query limits', async () => {
+    const invalidLimits = [0, -1, 1.5, NaN, Infinity, -Infinity];
+
+    for (const limit of invalidLimits) {
+      await expect(repository.findPendingExecutions(limit))
+        .rejects.toThrow('Execution query limit must be a positive integer');
     }
   });
 
