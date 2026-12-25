@@ -5,11 +5,15 @@ import type { WorkflowStep } from '../../src/domain/workflow/workflow.types.js';
 
 import { WorkflowRunner } from '../../src/application/services/workflow-runner.js';
 import { StepExecutor } from '../../src/application/services/step-executor.js';
+import type { WorkflowScheduler } from '../../src/application/services/workflow-scheduler.js';
 import { RetryableError } from '../../src/domain/execution/retry/retryable-error.js';
 
 import type { ExecutionRepository } from '../../src/application/ports/execution.repository.js';
 import type { Clock } from '../../src/domain/clock.js';
 import type { IdGenerator } from '../../src/application/ports/id-generator.js';
+import type { ExecutionLeaseManager } from '../../src/application/ports/execution-lease-manager.js';
+import type { ExecutionLease } from '../../src/domain/execution/execution-lease.js';
+import { ExecutionLeaseLostError } from '../../src/domain/execution/execution-lease-lost-error.js';
 
 let generatedId = 0;
 
@@ -26,6 +30,42 @@ interface UserContext extends Record<string, unknown> {
   email: string;
   isValid?: boolean;
   userId?: string;
+}
+
+const fakeLeaseManager: ExecutionLeaseManager = {
+  renewalIntervalMs: 10_000,
+  async acquire(executionId, workerId): Promise<ExecutionLease> {
+    return {
+      executionId,
+      workerId,
+      leaseToken: `lease-${executionId}`,
+    };
+  },
+  async renew() {
+    return true;
+  },
+  async release() {
+    return true;
+  },
+};
+
+function createWorkflowRunner(
+  repository: ExecutionRepository,
+  clock: Clock = fakeClock,
+  idGenerator: IdGenerator = fakeIdGenerator,
+  scheduler?: WorkflowScheduler,
+  stepExecutor?: StepExecutor,
+  leaseManager: ExecutionLeaseManager = fakeLeaseManager,
+) {
+  return new WorkflowRunner(
+    repository,
+    clock,
+    idGenerator,
+    leaseManager,
+    scheduler,
+    stepExecutor,
+    `test-worker-${process.pid}`,
+  );
 }
 
 function createMockRepository(): ExecutionRepository {
@@ -79,7 +119,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -99,7 +139,7 @@ describe('WorkflowRunner', () => {
         name: 'Aryan',
         email: 'aryan@example.com',
       }),
-      undefined,
+      expect.any(AbortSignal),
     );
 
     expect(result.status).toBe('COMPLETED');
@@ -139,7 +179,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(createMockRepository(), fakeClock, fakeIdGenerator);
+    const runner = createWorkflowRunner(createMockRepository(), fakeClock, fakeIdGenerator);
 
     const result = await runner.execute(workflow, {
       name: 'Aryan',
@@ -198,7 +238,7 @@ describe('WorkflowRunner', () => {
       steps,
     );
 
-    const runner = new WorkflowRunner(createMockRepository(), fakeClock, fakeIdGenerator);
+    const runner = createWorkflowRunner(createMockRepository(), fakeClock, fakeIdGenerator);
 
     const result = await runner.execute(workflow, {
       name: 'Aryan',
@@ -253,7 +293,7 @@ describe('WorkflowRunner', () => {
     steps,
   );
 
-  const runner = new WorkflowRunner(repository, fakeClock, fakeIdGenerator);
+  const runner = createWorkflowRunner(repository, fakeClock, fakeIdGenerator);
 
   await expect(
     runner.execute(workflow, {
@@ -304,7 +344,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -359,7 +399,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -419,7 +459,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -473,7 +513,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -535,7 +575,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -591,7 +631,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -631,7 +671,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -663,7 +703,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -713,7 +753,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -763,7 +803,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -808,7 +848,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       createMockRepository(),
       fakeClock,
       fakeIdGenerator,
@@ -889,7 +929,7 @@ describe('WorkflowRunner', () => {
       ],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -961,7 +1001,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(workflow, {
       name: 'Aryan',
@@ -1003,7 +1043,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(workflow, {
       name: 'Aryan',
@@ -1044,7 +1084,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(workflow, {
       name: 'Aryan',
@@ -1096,7 +1136,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const executionPromise = new WorkflowRunner(
+    const executionPromise = createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(
       workflow,
@@ -1148,7 +1188,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const runner = new WorkflowRunner(
+    const runner = createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     );
 
@@ -1187,7 +1227,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(workflow, {
       name: 'Aryan',
@@ -1227,7 +1267,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(workflow, {
       name: 'Aryan',
@@ -1274,7 +1314,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository, fakeClock, fakeIdGenerator,
     ).execute(workflow, {
       name: 'Aryan',
@@ -1313,7 +1353,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -1366,7 +1406,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -1406,7 +1446,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const executionPromise = new WorkflowRunner(
+    const executionPromise = createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -1463,7 +1503,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -1497,7 +1537,7 @@ describe('WorkflowRunner', () => {
       }],
     );
 
-    const result = await new WorkflowRunner(
+    const result = await createWorkflowRunner(
       repository,
       fakeClock,
       fakeIdGenerator,
@@ -1517,6 +1557,222 @@ describe('WorkflowRunner', () => {
     await Promise.resolve();
 
     expect(result.status).toBe('FAILED');
+  });
+
+
+  it('should acquire the Redis lease before claiming PostgreSQL ownership', async () => {
+    const events: string[] = [];
+    const repository = createMockRepository();
+
+    repository.claimExecution = async (_id, workerId) => {
+      events.push('claim');
+      return { workerId, fencingToken: '1' };
+    };
+
+    const leaseManager: ExecutionLeaseManager = {
+      renewalIntervalMs: 10_000,
+      async acquire(executionId, workerId) {
+        events.push('acquire');
+        return {
+          executionId,
+          workerId,
+          leaseToken: 'test-token',
+        };
+      },
+      async renew() {
+        return true;
+      },
+      async release() {
+        events.push('release');
+        return true;
+      },
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'lease-order',
+      'Lease Order',
+      [{
+        id: 'noop',
+        name: 'No-op',
+        async execute(context) {
+          return context;
+        },
+      }],
+    );
+
+    const result = await createWorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+      undefined,
+      undefined,
+      leaseManager,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(events).toEqual(['acquire', 'claim', 'release']);
+  });
+
+  it('should not create or claim an execution when its lease is unavailable', async () => {
+    const repository = createMockRepository();
+    const createExecution = vi.spyOn(repository, 'createExecution');
+    const claimExecution = vi.spyOn(repository, 'claimExecution');
+
+    const leaseManager: ExecutionLeaseManager = {
+      renewalIntervalMs: 10_000,
+      async acquire() {
+        return null;
+      },
+      async renew() {
+        return true;
+      },
+      async release() {
+        return true;
+      },
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'lease-unavailable',
+      'Lease Unavailable',
+      [{
+        id: 'noop',
+        name: 'No-op',
+        async execute(context) {
+          return context;
+        },
+      }],
+    );
+
+    await expect(
+      createWorkflowRunner(
+        repository,
+        fakeClock,
+        fakeIdGenerator,
+        undefined,
+        undefined,
+        leaseManager,
+      ).execute(workflow, {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      }),
+    ).rejects.toThrow('already leased');
+
+    expect(createExecution).not.toHaveBeenCalled();
+    expect(claimExecution).not.toHaveBeenCalled();
+  });
+
+  it('should release the lease after successful execution', async () => {
+    const repository = createMockRepository();
+    const release = vi.fn(async () => true);
+
+    const leaseManager: ExecutionLeaseManager = {
+      renewalIntervalMs: 10_000,
+      async acquire(executionId, workerId) {
+        return {
+          executionId,
+          workerId,
+          leaseToken: 'test-token',
+        };
+      },
+      async renew() {
+        return true;
+      },
+      release,
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'lease-release',
+      'Lease Release',
+      [{
+        id: 'noop',
+        name: 'No-op',
+        async execute(context) {
+          return context;
+        },
+      }],
+    );
+
+    const result = await createWorkflowRunner(
+      repository,
+      fakeClock,
+      fakeIdGenerator,
+      undefined,
+      undefined,
+      leaseManager,
+    ).execute(workflow, {
+      name: 'Aryan',
+      email: 'aryan@example.com',
+    });
+
+    expect(result.status).toBe('COMPLETED');
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(
+      expect.objectContaining({
+        leaseToken: 'test-token',
+      }),
+    );
+  });
+
+  it('should abort execution without failing or cancelling when its lease is lost', async () => {
+    const repository = createMockRepository();
+    const cancelExecution = vi.spyOn(repository, 'cancelExecution');
+    const failStep = vi.spyOn(repository, 'failStep');
+    const release = vi.fn(async () => true);
+
+    let receivedSignal: AbortSignal | undefined;
+
+    const leaseManager: ExecutionLeaseManager = {
+      renewalIntervalMs: 5,
+      async acquire(executionId, workerId) {
+        return {
+          executionId,
+          workerId,
+          leaseToken: 'test-token',
+        };
+      },
+      async renew() {
+        return false;
+      },
+      release,
+    };
+
+    const workflow = new WorkflowDefinition<UserContext>(
+      'lease-loss',
+      'Lease Loss',
+      [{
+        id: 'long-running-step',
+        name: 'Long Running Step',
+        async execute(context, signal) {
+          receivedSignal = signal;
+
+          return new Promise<UserContext>(() => {
+            // Intentionally remains pending until the lease is lost.
+          });
+        },
+      }],
+    );
+
+    await expect(
+      createWorkflowRunner(
+        repository,
+        fakeClock,
+        fakeIdGenerator,
+        undefined,
+        undefined,
+        leaseManager,
+      ).execute(workflow, {
+        name: 'Aryan',
+        email: 'aryan@example.com',
+      }),
+    ).rejects.toBeInstanceOf(ExecutionLeaseLostError);
+
+    expect(receivedSignal?.aborted).toBe(true);
+    expect(cancelExecution).not.toHaveBeenCalled();
+    expect(failStep).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
 });
