@@ -21,6 +21,10 @@ export class ConcurrencyLimiter {
     return this.queue.length;
   }
 
+  get availableCapacity(): number {
+    return this.maxConcurrency - this.active - this.queue.length;
+  }
+
   run<T>(task: () => Promise<T> | T): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       this.queue.push(() => {
