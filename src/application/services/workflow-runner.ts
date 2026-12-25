@@ -102,6 +102,10 @@ export class WorkflowRunner {
     }
   }
 
+  get configuredWorkerId(): string {
+    return this.workerId;
+  }
+
   async execute<TContext extends Record<string, unknown>>(
     workflow: WorkflowDefinition<TContext>,
     initialContext: TContext,
@@ -203,7 +207,8 @@ export class WorkflowRunner {
 
         if (
           lease.executionId !== execution.id ||
-          lease.workerId !== ownership.workerId
+          lease.workerId !== ownership.workerId ||
+          lease.workerId !== this.workerId
         ) {
           throw new Error(
             `Lease does not match ownership for execution ${execution.id}`,
