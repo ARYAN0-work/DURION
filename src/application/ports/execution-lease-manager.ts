@@ -1,6 +1,8 @@
 import type { ExecutionLease } from '../../domain/execution/execution-lease.js';
 
 export interface ExecutionLeaseManager {
+  readonly renewalIntervalMs: number;
+
   acquire(
     executionId: string,
     workerId: string,
