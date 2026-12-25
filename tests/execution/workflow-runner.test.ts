@@ -70,6 +70,9 @@ function createWorkflowRunner(
 
 function createMockRepository(): ExecutionRepository {
   return {
+    async claimPendingExecution() {
+      return null;
+    },
     async claimExecution(_executionId, workerId) {
       return {
         workerId,
@@ -79,6 +82,9 @@ function createMockRepository(): ExecutionRepository {
     async createExecution() {},
     async findExecutionById() {
       return null;
+    },
+    async findPendingExecutions() {
+      return [];
     },
     async createStepExecution() {},
     async markStepRunning() {},
