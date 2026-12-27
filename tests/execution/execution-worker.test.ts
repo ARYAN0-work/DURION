@@ -84,7 +84,9 @@ function createDependencies() {
 
   const repository = {
     findPendingExecutions: vi.fn(async () => [execution]),
+    findRunningExecutions: vi.fn(async () => []),
     claimPendingExecution: vi.fn(async () => claimedExecution),
+    reclaimExecution: vi.fn(async () => null),
   } as unknown as ExecutionRepository;
 
   const leaseManager = {
@@ -241,6 +243,212 @@ describe('ExecutionWorker', () => {
 
     expect(deps.leaseManager.release).toHaveBeenCalledWith(lease);
     expect(deps.runner.executeExisting).not.toHaveBeenCalled();
+
+    await deps.worker.stop();
+  });
+
+  it('discovers RUNNING executions and reclaims their ownership', async () => {
+    const deps = createDependencies();
+
+    const runningExecution: WorkflowExecution = {
+      ...execution,
+      id: 'recovery-execution-1',
+      status: 'RUNNING',
+    };
+
+    const recoveryLease: ExecutionLease = {
+      ...lease,
+      executionId: runningExecution.id,
+    };
+
+    const recoveredClaim: ClaimedExecution = {
+      execution: runningExecution,
+      ownership: {
+        workerId,
+        fencingToken: '2',
+      },
+    };
+
+    deps.repository.findPendingExecutions = vi.fn(async () => []);
+    deps.repository.findRunningExecutions = vi.fn()
+      .mockResolvedValueOnce([runningExecution])
+      .mockResolvedValue([]);
+
+    deps.leaseManager.acquire = vi.fn(async () => recoveryLease);
+    deps.repository.reclaimExecution = vi.fn(async () => recoveredClaim);
+
+    await deps.worker.start();
+
+    await waitFor(() =>
+      (deps.runner.executeExisting as ReturnType<typeof vi.fn>).mock.calls.length === 1,
+    );
+
+    expect(deps.repository.findRunningExecutions).toHaveBeenCalled();
+    expect(deps.repository.reclaimExecution).toHaveBeenCalledWith(
+      runningExecution.id,
+      workerId,
+    );
+    expect(deps.runner.executeExisting).toHaveBeenCalledWith(
+      workflow,
+      runningExecution,
+      recoveredClaim.ownership,
+      recoveryLease,
+    );
+
+    await deps.worker.stop();
+  });
+
+  it('acquires the Redis lease before reclaiming PostgreSQL ownership', async () => {
+    const deps = createDependencies();
+    const events: string[] = [];
+
+    const runningExecution: WorkflowExecution = {
+      ...execution,
+      status: 'RUNNING',
+    };
+
+    deps.repository.findPendingExecutions = vi.fn(async () => []);
+    deps.repository.findRunningExecutions = vi.fn()
+      .mockResolvedValueOnce([runningExecution])
+      .mockResolvedValue([]);
+
+    deps.leaseManager.acquire = vi.fn(async () => {
+      events.push('lease');
+      return lease;
+    });
+
+    deps.repository.reclaimExecution = vi.fn(async () => {
+      events.push('reclaim');
+      return claimedExecution;
+    });
+
+    await deps.worker.start();
+
+    await waitFor(() => events.includes('reclaim'));
+
+    expect(events).toEqual(['lease', 'reclaim']);
+
+    await deps.worker.stop();
+  });
+
+  it('does not reclaim an execution when its Redis lease is unavailable', async () => {
+    const deps = createDependencies();
+
+    const runningExecution: WorkflowExecution = {
+      ...execution,
+      status: 'RUNNING',
+    };
+
+    deps.repository.findPendingExecutions = vi.fn(async () => []);
+    deps.repository.findRunningExecutions = vi.fn()
+      .mockResolvedValueOnce([runningExecution])
+      .mockResolvedValue([]);
+
+    deps.leaseManager.acquire = vi.fn(async () => null);
+
+    await deps.worker.start();
+
+    await waitFor(() =>
+      (deps.leaseManager.acquire as ReturnType<typeof vi.fn>).mock.calls.length > 0,
+    );
+
+    expect(deps.repository.reclaimExecution).not.toHaveBeenCalled();
+    expect(deps.runner.executeExisting).not.toHaveBeenCalled();
+
+    await deps.worker.stop();
+  });
+
+  it('releases the Redis lease when recovery reclaim loses a race', async () => {
+    const deps = createDependencies();
+
+    const runningExecution: WorkflowExecution = {
+      ...execution,
+      status: 'RUNNING',
+    };
+
+    deps.repository.findPendingExecutions = vi.fn(async () => []);
+    deps.repository.findRunningExecutions = vi.fn()
+      .mockResolvedValueOnce([runningExecution])
+      .mockResolvedValue([]);
+
+    deps.repository.reclaimExecution = vi.fn(async () => null);
+
+    await deps.worker.start();
+
+    await waitFor(() =>
+      (deps.leaseManager.release as ReturnType<typeof vi.fn>).mock.calls.length > 0,
+    );
+
+    expect(deps.leaseManager.release).toHaveBeenCalledWith(lease);
+    expect(deps.runner.executeExisting).not.toHaveBeenCalled();
+
+    await deps.worker.stop();
+  });
+
+  it('continues recovery discovery from the last cursor', async () => {
+    const deps = createDependencies();
+
+    const first: WorkflowExecution = {
+      ...execution,
+      id: 'recovery-execution-1',
+      status: 'RUNNING',
+    };
+
+    const second: WorkflowExecution = {
+      ...execution,
+      id: 'recovery-execution-2',
+      status: 'RUNNING',
+      createdAt: new Date('2026-01-01T10:01:00Z'),
+    };
+
+    const discovered = vi.fn(async (
+      _limit: number,
+      cursor?: { createdAt: Date; id: string },
+    ) => {
+      if (!cursor) return [first];
+      if (cursor.id === first.id) return [second];
+      return [];
+    });
+
+    deps.repository.findPendingExecutions = vi.fn(async () => []);
+    deps.repository.findRunningExecutions = discovered;
+
+    deps.leaseManager.acquire = vi.fn(async (id) => ({
+      ...lease,
+      executionId: id,
+    }));
+
+    deps.repository.reclaimExecution = vi.fn(async (id) => ({
+      execution: id === first.id ? first : second,
+      ownership: {
+        workerId,
+        fencingToken: id === first.id ? '2' : '3',
+      },
+    }));
+
+    await deps.worker.start();
+
+    await waitFor(() =>
+      (deps.runner.executeExisting as ReturnType<typeof vi.fn>)
+        .mock.calls.length === 2,
+    );
+
+    const calls = discovered.mock.calls;
+
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+    expect(calls[0]![1]).toBeUndefined();
+    expect(calls.some(
+      ([, cursor]) => cursor?.id === first.id,
+    )).toBe(true);
+
+    expect(deps.repository.reclaimExecution).toHaveBeenCalledWith(
+      first.id,
+      workerId,
+    );
+    expect(deps.repository.reclaimExecution).toHaveBeenCalledWith(
+      second.id,
+      workerId,
+    );
 
     await deps.worker.stop();
   });
