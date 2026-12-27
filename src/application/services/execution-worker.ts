@@ -1,4 +1,7 @@
-import type { ExecutionRepository } from '../ports/execution.repository.js';
+import type {
+  ExecutionRepository,
+  ExecutionRecoveryCursor,
+} from '../ports/execution.repository.js';
 import type { ExecutionLeaseManager } from '../ports/execution-lease-manager.js';
 import type { WorkerHeartbeat } from '../ports/worker-heartbeat.js';
 
@@ -39,6 +42,8 @@ export class ExecutionWorker {
   private heartbeatInFlight: Promise<void> | undefined;
 
   private readonly activeTasks = new Set<Promise<void>>();
+  private recoveryCursor: ExecutionRecoveryCursor | undefined;
+  private recoveryFirst = true;
 
   constructor(
     private readonly repository: ExecutionRepository,
@@ -202,12 +207,31 @@ export class ExecutionWorker {
   }
 
   private async pollOnce(): Promise<void> {
-    const capacity = this.limiter.availableCapacity;
+    let capacity = this.limiter.availableCapacity;
 
     if (capacity <= 0 || this.stopping) {
       return;
     }
 
+    const recoveryFirst = this.recoveryFirst;
+    this.recoveryFirst = !this.recoveryFirst;
+
+    if (recoveryFirst) {
+      await this.pollRecoveries();
+      capacity = this.limiter.availableCapacity;
+    }
+
+    if (capacity > 0 && !this.stopping) {
+      await this.pollPending(capacity);
+      capacity = this.limiter.availableCapacity;
+    }
+
+    if (!recoveryFirst && capacity > 0 && !this.stopping) {
+      await this.pollRecoveries();
+    }
+  }
+
+  private async pollPending(capacity: number): Promise<void> {
     const pendingExecutions =
       await this.repository.findPendingExecutions(
         Math.max(capacity, this.batchSize),
@@ -218,15 +242,50 @@ export class ExecutionWorker {
         break;
       }
 
-      this.dispatch(execution);
+      this.dispatch(execution, 'pending');
     }
   }
 
-  private dispatch(execution: WorkflowExecution): void {
+  private async pollRecoveries(): Promise<void> {
+    const capacity = this.limiter.availableCapacity;
+
+    if (capacity <= 0 || this.stopping) {
+      return;
+    }
+
+    const runningExecutions =
+      await this.repository.findRunningExecutions(
+        Math.max(capacity, this.batchSize),
+        this.recoveryCursor,
+      );
+
+    if (runningExecutions.length === 0) {
+      this.recoveryCursor = undefined;
+      return;
+    }
+
+    for (const execution of runningExecutions) {
+      if (this.stopping || this.limiter.availableCapacity <= 0) {
+        break;
+      }
+
+      this.recoveryCursor = {
+        createdAt: execution.createdAt,
+        id: execution.id,
+      };
+
+      this.dispatch(execution, 'recovery');
+    }
+  }
+
+  private dispatch(
+    execution: WorkflowExecution,
+    mode: 'pending' | 'recovery',
+  ): void {
     // ConcurrencyLimiter reserves a slot synchronously before running
     // the asynchronous dispatch operation.
     const task = this.limiter
-      .run(() => this.processExecution(execution))
+      .run(() => this.processExecution(execution, mode))
       .catch((error) => {
         this.reportError(error);
       });
@@ -240,6 +299,7 @@ export class ExecutionWorker {
 
   private async processExecution(
     execution: WorkflowExecution,
+    mode: 'pending' | 'recovery',
   ): Promise<void> {
     if (this.stopping) {
       return;
@@ -278,10 +338,15 @@ export class ExecutionWorker {
         return;
       }
 
-      const claimed = await this.repository.claimPendingExecution(
-        execution.id,
-        this.workerId,
-      );
+      const claimed = mode === 'pending'
+        ? await this.repository.claimPendingExecution(
+            execution.id,
+            this.workerId,
+          )
+        : await this.repository.reclaimExecution(
+            execution.id,
+            this.workerId,
+          );
 
       if (!claimed) {
         return;
