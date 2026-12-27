@@ -14,6 +14,7 @@ import type { IdGenerator } from '../../src/application/ports/id-generator.js';
 import type { ExecutionLeaseManager } from '../../src/application/ports/execution-lease-manager.js';
 import type { ExecutionLease } from '../../src/domain/execution/execution-lease.js';
 import type { ExecutionOwnership } from '../../src/domain/execution/execution-ownership.js';
+import type { StepExecution } from '../../src/domain/execution/execution.types.js';
 import { ExecutionLeaseLostError } from '../../src/domain/execution/execution-lease-lost-error.js';
 
 let generatedId = 0;
@@ -87,6 +88,9 @@ function createMockRepository(): ExecutionRepository {
     async createExecution() {},
     async findExecutionById() {
       return null;
+    },
+    async findRunningExecutions() {
+      return [];
     },
     async findPendingExecutions() {
       return [];
@@ -1877,6 +1881,424 @@ describe('WorkflowRunner', () => {
       expect(createExecution).not.toHaveBeenCalled();
       expect(claimExecution).not.toHaveBeenCalled();
       expect(acquire).not.toHaveBeenCalled();
+    });
+
+
+    it('should restore completed steps and execute only unfinished steps', async () => {
+      const repository = createMockRepository();
+      const findSteps = vi.spyOn(repository, 'findStepExecutions');
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'recovery-completed',
+        'Recovery Completed',
+        [
+          {
+            id: 'first',
+            name: 'First',
+            async execute() {
+              throw new Error('Completed step must not execute again');
+            },
+          },
+          {
+            id: 'second',
+            name: 'Second',
+            async execute(context) {
+              return { ...context, userId: 'second-completed' };
+            },
+          },
+        ],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+      const completed: StepExecution = {
+        id: 'persisted-first',
+        executionId: snapshot.id,
+        stepId: 'first',
+        stepName: 'First',
+        status: 'COMPLETED',
+        retryCount: 0,
+        input: { name: 'Aryan', email: 'aryan@example.com' },
+        output: { name: 'Aryan', email: 'aryan@example.com', userId: 'first-completed' },
+      };
+
+      findSteps.mockResolvedValue([completed]);
+
+      const executeSecond = vi.fn(async (context: UserContext) => ({
+        ...context,
+        userId: 'second-completed',
+      }));
+
+      workflow.steps[1].execute = executeSecond;
+
+      const result = await createWorkflowRunner(repository).executeExisting(
+        workflow,
+        {
+          ...snapshot,
+          context: {
+            name: 'Aryan',
+            email: 'aryan@example.com',
+            userId: 'first-completed',
+          },
+        },
+        ownership,
+        createLease(snapshot.id),
+      );
+
+      expect(result.status).toBe('COMPLETED');
+      expect(executeSecond).toHaveBeenCalledTimes(1);
+      expect(executeSecond).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'first-completed' }),
+        expect.any(AbortSignal),
+      );
+    });
+
+    it('should reuse an existing PENDING step instead of creating a duplicate', async () => {
+      const repository = createMockRepository();
+      const findSteps = vi.spyOn(repository, 'findStepExecutions');
+      const createStep = vi.spyOn(repository, 'createStepExecution');
+      const markRunning = vi.spyOn(repository, 'markStepRunning');
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'recovery-pending',
+        'Recovery Pending',
+        [{
+          id: 'pending-step',
+          name: 'Pending Step',
+          async execute(context) {
+            return { ...context, userId: 'pending-completed' };
+          },
+        }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      const pending: StepExecution = {
+        id: 'existing-pending-step',
+        executionId: snapshot.id,
+        stepId: 'pending-step',
+        stepName: 'Pending Step',
+        status: 'PENDING',
+        retryCount: 1,
+        input: { name: 'Aryan', email: 'aryan@example.com' },
+      };
+
+      findSteps.mockResolvedValue([pending]);
+
+      const result = await createWorkflowRunner(repository).executeExisting(
+        workflow,
+        snapshot,
+        ownership,
+        createLease(snapshot.id),
+      );
+
+      expect(result.status).toBe('COMPLETED');
+      expect(createStep).not.toHaveBeenCalled();
+      expect(markRunning).toHaveBeenCalledWith(
+        snapshot.id,
+        'pending-step',
+        snapshot.context,
+        ownership,
+      );
+    });
+
+    it('should recover an interrupted RUNNING step and increment its retry count', async () => {
+      const repository = createMockRepository();
+      const findSteps = vi.spyOn(repository, 'findStepExecutions');
+      const recoverStep = vi.spyOn(repository, 'recoverRunningStep');
+
+      const executeStep = vi.fn(async (context: UserContext) => ({
+        ...context,
+        userId: 'recovered-user',
+      }));
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'recovery-running',
+        'Recovery Running',
+        [{
+          id: 'interrupted-step',
+          name: 'Interrupted Step',
+          retry: {
+            maxRetries: 2,
+            initialDelayMs: 10,
+            maxDelayMs: 100,
+          },
+          execute: executeStep,
+        }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      const running: StepExecution = {
+        id: 'existing-running-step',
+        executionId: snapshot.id,
+        stepId: 'interrupted-step',
+        stepName: 'Interrupted Step',
+        status: 'RUNNING',
+        retryCount: 0,
+        input: snapshot.context,
+        startedAt: new Date('2026-01-01T09:00:00Z'),
+      };
+
+      findSteps.mockResolvedValue([running]);
+      recoverStep.mockResolvedValue(1);
+
+      const result = await createWorkflowRunner(repository).executeExisting(
+        workflow,
+        snapshot,
+        ownership,
+        createLease(snapshot.id),
+      );
+
+      expect(result.status).toBe('COMPLETED');
+      expect(recoverStep).toHaveBeenCalledWith(
+        snapshot.id,
+        'interrupted-step',
+        ownership,
+      );
+      expect(executeStep).toHaveBeenCalledTimes(1);
+    });
+
+    it('should fail recovery when the interrupted step has exhausted its retry limit', async () => {
+      const repository = createMockRepository();
+      const findSteps = vi.spyOn(repository, 'findStepExecutions');
+      const recoverStep = vi.spyOn(repository, 'recoverRunningStep');
+      const failStep = vi.spyOn(repository, 'failStep');
+
+      const executeStep = vi.fn(async (context: UserContext) => context);
+
+      const workflow = new WorkflowDefinition<UserContext>(
+        'recovery-exhausted',
+        'Recovery Exhausted',
+        [{
+          id: 'exhausted-step',
+          name: 'Exhausted Step',
+          retry: {
+            maxRetries: 1,
+            initialDelayMs: 10,
+            maxDelayMs: 100,
+          },
+          execute: executeStep,
+        }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      const running: StepExecution = {
+        id: 'exhausted-running-step',
+        executionId: snapshot.id,
+        stepId: 'exhausted-step',
+        stepName: 'Exhausted Step',
+        status: 'RUNNING',
+        retryCount: 1,
+        input: snapshot.context,
+        startedAt: new Date('2026-01-01T09:00:00Z'),
+      };
+
+      findSteps.mockResolvedValue([running]);
+
+      const result = await createWorkflowRunner(repository).executeExisting(
+        workflow,
+        snapshot,
+        ownership,
+        createLease(snapshot.id),
+      );
+
+      expect(result.status).toBe('FAILED');
+      expect(executeStep).not.toHaveBeenCalled();
+      expect(recoverStep).not.toHaveBeenCalled();
+      expect(failStep).toHaveBeenCalledWith(
+        snapshot.id,
+        'exhausted-step',
+        expect.stringContaining('retry limit exhausted'),
+        ownership,
+      );
+    });
+
+
+    it('should reject unknown persisted step IDs', async () => {
+      const repository = createMockRepository();
+      vi.spyOn(repository, 'findStepExecutions').mockResolvedValue([{
+        id: 'unknown-step-record',
+        executionId: 'existing-execution-1',
+        stepId: 'removed-step',
+        stepName: 'Removed Step',
+        status: 'COMPLETED',
+        retryCount: 0,
+        input: {},
+        output: {},
+      }]);
+
+      const executeStep = vi.fn(async (context: UserContext) => context);
+      const workflow = new WorkflowDefinition<UserContext>(
+        'unknown-history',
+        'Unknown History',
+        [{ id: 'known-step', name: 'Known Step', execute: executeStep }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      await expect(
+        createWorkflowRunner(repository).executeExisting(
+          workflow, snapshot, ownership, createLease(snapshot.id),
+        ),
+      ).rejects.toThrow('does not exist in workflow');
+
+      expect(executeStep).not.toHaveBeenCalled();
+    });
+
+    it('should reject duplicate persisted step history', async () => {
+      const repository = createMockRepository();
+      const step: StepExecution = {
+        id: 'duplicate-record-1',
+        executionId: 'existing-execution-1',
+        stepId: 'duplicate-step',
+        stepName: 'Duplicate Step',
+        status: 'COMPLETED',
+        retryCount: 0,
+        input: {},
+        output: {},
+      };
+
+      vi.spyOn(repository, 'findStepExecutions').mockResolvedValue([
+        step,
+        { ...step, id: 'duplicate-record-2' },
+      ]);
+
+      const executeStep = vi.fn(async (context: UserContext) => context);
+      const workflow = new WorkflowDefinition<UserContext>(
+        'duplicate-history',
+        'Duplicate History',
+        [{ id: 'duplicate-step', name: 'Duplicate Step', execute: executeStep }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      await expect(
+        createWorkflowRunner(repository).executeExisting(
+          workflow, snapshot, ownership, createLease(snapshot.id),
+        ),
+      ).rejects.toThrow('Duplicate persisted step history');
+
+      expect(executeStep).not.toHaveBeenCalled();
+    });
+
+    it.each(['FAILED', 'CANCELLED'] as const)(
+      'should reject persisted %s step history',
+      async (status) => {
+        const repository = createMockRepository();
+
+        const terminalStep: StepExecution = status === 'FAILED'
+          ? {
+              id: 'terminal-step',
+              executionId: 'existing-execution-1',
+              stepId: 'terminal',
+              stepName: 'Terminal',
+              status: 'FAILED',
+              retryCount: 0,
+              input: {},
+              error: 'Previous failure',
+            }
+          : {
+              id: 'terminal-step',
+              executionId: 'existing-execution-1',
+              stepId: 'terminal',
+              stepName: 'Terminal',
+              status: 'CANCELLED',
+              retryCount: 0,
+              input: {},
+              completedAt: new Date('2026-01-01T09:00:00Z'),
+            };
+
+        vi.spyOn(repository, 'findStepExecutions')
+          .mockResolvedValue([terminalStep]);
+
+        const executeStep = vi.fn(async (context: UserContext) => context);
+        const workflow = new WorkflowDefinition<UserContext>(
+          `terminal-${status.toLowerCase()}`,
+          'Terminal History',
+          [{ id: 'terminal', name: 'Terminal', execute: executeStep }],
+        );
+
+        const snapshot = createRunningSnapshot(workflow.id);
+
+        await expect(
+          createWorkflowRunner(repository).executeExisting(
+            workflow, snapshot, ownership, createLease(snapshot.id),
+          ),
+        ).rejects.toThrow(`terminal status ${status}`);
+
+        expect(executeStep).not.toHaveBeenCalled();
+      },
+    );
+
+    it('should propagate step-history read failures without executing workflow steps', async () => {
+      const repository = createMockRepository();
+      const databaseError = new Error('Could not read persisted step history');
+
+      vi.spyOn(repository, 'findStepExecutions').mockRejectedValue(databaseError);
+
+      const executeStep = vi.fn(async (context: UserContext) => context);
+      const workflow = new WorkflowDefinition<UserContext>(
+        'history-read-failure',
+        'History Read Failure',
+        [{ id: 'step', name: 'Step', execute: executeStep }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      await expect(
+        createWorkflowRunner(repository).executeExisting(
+          workflow, snapshot, ownership, createLease(snapshot.id),
+        ),
+      ).rejects.toThrow(databaseError);
+
+      expect(executeStep).not.toHaveBeenCalled();
+    });
+
+    it('should propagate interrupted-step recovery persistence failures without executing the step', async () => {
+      const repository = createMockRepository();
+      const databaseError = new Error('Could not recover interrupted step');
+
+      vi.spyOn(repository, 'findStepExecutions').mockResolvedValue([{
+        id: 'interrupted-step-record',
+        executionId: 'existing-execution-1',
+        stepId: 'interrupted',
+        stepName: 'Interrupted',
+        status: 'RUNNING',
+        retryCount: 0,
+        input: {},
+        startedAt: new Date('2026-01-01T09:00:00Z'),
+      }]);
+
+      const recoverStep = vi.spyOn(repository, 'recoverRunningStep')
+        .mockRejectedValue(databaseError);
+
+      const executeStep = vi.fn(async (context: UserContext) => context);
+      const workflow = new WorkflowDefinition<UserContext>(
+        'recovery-write-failure',
+        'Recovery Write Failure',
+        [{
+          id: 'interrupted',
+          name: 'Interrupted',
+          retry: {
+            maxRetries: 2,
+            initialDelayMs: 10,
+            maxDelayMs: 100,
+          },
+          execute: executeStep,
+        }],
+      );
+
+      const snapshot = createRunningSnapshot(workflow.id);
+
+      await expect(
+        createWorkflowRunner(repository).executeExisting(
+          workflow, snapshot, ownership, createLease(snapshot.id),
+        ),
+      ).rejects.toThrow(databaseError);
+
+      expect(recoverStep).toHaveBeenCalledTimes(1);
+      expect(executeStep).not.toHaveBeenCalled();
     });
 
     it('should release the supplied lease after successful execution', async () => {
