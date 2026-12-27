@@ -9,6 +9,11 @@ export interface ClaimedExecution {
   ownership: ExecutionOwnership;
 }
 
+export interface ExecutionRecoveryCursor {
+  readonly createdAt: Date;
+  readonly id: string;
+}
+
 export interface ExecutionRepository {
   claimExecution(
     executionId: string,
@@ -32,6 +37,11 @@ export interface ExecutionRepository {
   ): Promise<WorkflowExecution | null>;
 
   findPendingExecutions(limit: number): Promise<WorkflowExecution[]>;
+
+  findRunningExecutions(
+    limit: number,
+    cursor?: ExecutionRecoveryCursor
+  ): Promise<WorkflowExecution[]>;
 
   createStepExecution(step: StepExecution, ownership: ExecutionOwnership): Promise<void>;
 
