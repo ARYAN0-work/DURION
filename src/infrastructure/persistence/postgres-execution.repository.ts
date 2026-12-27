@@ -13,6 +13,7 @@ import type {
 import type {
   ExecutionRepository,
   ClaimedExecution,
+  ExecutionRecoveryCursor,
 } from '../../application/ports/execution.repository.js';
 
 export class PostgresExecutionRepository
@@ -286,6 +287,51 @@ export class PostgresExecutionRepository
         LIMIT $1
       `,
       [limit]
+    );
+
+    return result.rows.map((row) => ({
+      id: row.id,
+      workflowId: row.workflow_id,
+      status: row.status,
+      currentStep: row.current_step,
+      context: row.context,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  async findRunningExecutions(
+    limit: number,
+    cursor?: ExecutionRecoveryCursor
+  ): Promise<WorkflowExecution[]> {
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new Error('Execution query limit must be a positive integer');
+    }
+
+    if (
+      cursor &&
+      (
+        !(cursor.createdAt instanceof Date) ||
+        !Number.isFinite(cursor.createdAt.getTime()) ||
+        !cursor.id.trim()
+      )
+    ) {
+      throw new Error('Execution recovery cursor is invalid');
+    }
+
+    const result = await this.pool.query(
+      `
+        SELECT *
+        FROM workflow_executions
+        WHERE status = 'RUNNING'
+          AND (
+            $2::timestamptz IS NULL
+            OR (created_at, id) > ($2::timestamptz, $3::uuid)
+          )
+        ORDER BY created_at ASC, id ASC
+        LIMIT $1
+      `,
+      [limit, cursor?.createdAt ?? null, cursor?.id ?? null]
     );
 
     return result.rows.map((row) => ({
