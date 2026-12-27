@@ -54,6 +54,10 @@ function createInMemoryRepository() {
       return execution ? structuredClone(execution) : null;
     },
 
+    async findRunningExecutions() {
+      return [];
+    },
+
     async findPendingExecutions(limit) {
       return [...executions.values()]
         .filter((execution) => execution.status === 'PENDING')
