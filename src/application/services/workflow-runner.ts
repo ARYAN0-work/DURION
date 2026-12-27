@@ -299,6 +299,63 @@ export class WorkflowRunner {
 
       const completedStepIds = new Set<string>();
 
+      // Restore persisted step history before scheduling any work.
+      const persistedStepExecutions =
+        await this.repository.findStepExecutions(executionId);
+
+      const workflowStepIds = new Set(
+        workflow.steps.map((step) => step.id),
+      );
+
+      const persistedStepsById = new Map<
+        string,
+        StepExecution
+      >();
+
+      for (const persistedStep of persistedStepExecutions) {
+        assertLeaseActive();
+
+        if (persistedStep.executionId !== executionId) {
+          throw new Error(
+            `Step ${persistedStep.stepId} belongs to execution ` +
+            `${persistedStep.executionId}, not ${executionId}`,
+          );
+        }
+
+        if (!workflowStepIds.has(persistedStep.stepId)) {
+          throw new Error(
+            `Persisted step ${persistedStep.stepId} does not exist ` +
+            `in workflow ${workflow.id}`,
+          );
+        }
+
+        if (persistedStepsById.has(persistedStep.stepId)) {
+          throw new Error(
+            `Duplicate persisted step history for ${persistedStep.stepId}`,
+          );
+        }
+
+        if (
+          persistedStep.status === 'FAILED' ||
+          persistedStep.status === 'CANCELLED'
+        ) {
+          throw new Error(
+            `Cannot recover execution ${executionId}: step ` +
+            `${persistedStep.stepId} has terminal status ` +
+            `${persistedStep.status}`,
+          );
+        }
+
+        persistedStepsById.set(
+          persistedStep.stepId,
+          persistedStep,
+        );
+
+        if (persistedStep.status === 'COMPLETED') {
+          completedStepIds.add(persistedStep.stepId);
+        }
+      }
+
       while (completedStepIds.size < workflow.steps.length) {
         assertLeaseActive();
 
@@ -320,36 +377,104 @@ export class WorkflowRunner {
           );
         }
 
+        const persistedStep = persistedStepsById.get(step.id);
+
         const stepExecution = new StepExecutionEntity({
-          id: this.idGenerator.generate(),
+          id: persistedStep?.id ?? this.idGenerator.generate(),
           executionId,
           stepId: step.id,
           stepName: step.name,
-          retryCount: 0,
+          retryCount: persistedStep?.retryCount ?? 0,
           input: currentContext,
         }, this.clock);
 
         assertLeaseActive();
 
-        await this.repository.createStepExecution(
-          stepExecution.toSnapshot(),
-          ownership,
-        );
+        if (!persistedStep) {
+          // First execution: create and start a new persisted step.
+          await this.repository.createStepExecution(
+            stepExecution.toSnapshot(),
+            ownership,
+          );
 
-        assertLeaseActive();
+          assertLeaseActive();
+
+          stepExecution.start();
+
+          await this.repository.markStepRunning(
+            executionId,
+            step.id,
+            currentContext,
+            ownership,
+          );
+
+          assertLeaseActive();
+        } else if (persistedStep.status === 'RUNNING') {
+          // Recovery: an earlier worker crashed during this step.
+          const retryPolicy = step.retry;
+          const maxRetries = retryPolicy?.maxRetries ?? 0;
+
+          if (stepExecution.retryCount >= maxRetries) {
+            const errorMessage =
+              'Step recovery failed: retry limit exhausted after worker failure';
+
+            stepExecution.start();
+            stepExecution.fail(errorMessage);
+            execution.fail();
+
+            assertLeaseActive();
+
+            await this.repository.failStep(
+              executionId,
+              step.id,
+              errorMessage,
+              ownership,
+            );
+
+            assertLeaseActive();
+
+            return {
+              executionId,
+              workflowId: workflow.id,
+              status: 'FAILED',
+              context: currentContext,
+              failedStepId: step.id,
+              error: new Error(errorMessage),
+            };
+          }
+
+          stepExecution.start();
+
+          const recoveryError =
+            'Step interrupted by worker failure; recovered by a new worker';
+
+          const retryCount = await this.repository.recoverRunningStep(
+            executionId,
+            step.id,
+            ownership,
+          );
+
+          assertLeaseActive();
+
+          stepExecution.recordRetry(retryCount, recoveryError);
+        } else {
+          // Reuse an existing PENDING step.
+          assertLeaseActive();
+          stepExecution.start();
+
+          await this.repository.markStepRunning(
+            executionId,
+            step.id,
+            currentContext,
+            ownership,
+          );
+
+          assertLeaseActive();
+        }
 
         if (options.signal?.aborted) {
           return await cancelExecution();
         }
-
-        stepExecution.start();
-
-        await this.repository.markStepRunning(
-          executionId,
-          step.id,
-          currentContext,
-          ownership,
-        );
 
         assertLeaseActive();
 
