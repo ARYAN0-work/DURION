@@ -285,7 +285,7 @@ export class WorkflowRunner {
         assertLeaseActive();
 
         execution.cancel();
-        await this.repository.cancelExecution(executionId);
+        await this.repository.finalizeCancellation(executionId, ownership);
 
         assertLeaseActive();
 
