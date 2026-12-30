@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { ExecutionOwnershipError } from '../../domain/execution/errors/execution-ownership-error.js';
+import { ExecutionCancellationRequestedError } from '../../domain/execution/errors/execution-cancellation-requested-error.js';
 
 import type {
   WorkflowExecution,
@@ -14,6 +15,7 @@ import type {
   ExecutionRepository,
   ClaimedExecution,
   ExecutionRecoveryCursor,
+  CancellationRequestResult,
 } from '../../application/ports/execution.repository.js';
 
 export class PostgresExecutionRepository
@@ -681,6 +683,133 @@ export class PostgresExecutionRepository
     }
   }
 
+  async requestCancellation(
+    executionId: string
+  ): Promise<CancellationRequestResult> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      const result = await client.query(
+        `SELECT status, cancellation_requested_at
+         FROM workflow_executions
+         WHERE id = $1
+         FOR UPDATE`,
+        [executionId]
+      );
+
+      if (result.rowCount !== 1) {
+        await client.query('COMMIT');
+        return 'NOT_FOUND';
+      }
+
+      const execution = result.rows[0];
+
+      if (execution.status === 'CANCELLED') {
+        await client.query('COMMIT');
+        return 'ALREADY_CANCELLED';
+      }
+
+      if (execution.status !== 'PENDING' && execution.status !== 'RUNNING') {
+        await client.query('COMMIT');
+        return 'NOT_CANCELLABLE';
+      }
+
+      if (execution.cancellation_requested_at !== null) {
+        await client.query('COMMIT');
+        return 'ALREADY_REQUESTED';
+      }
+
+      if (execution.status === 'PENDING') {
+        await client.query(
+          `UPDATE step_executions
+           SET status = 'CANCELLED',
+               completed_at = NOW()
+           WHERE execution_id = $1
+             AND status IN ('PENDING', 'RUNNING')`,
+          [executionId]
+        );
+
+        await client.query(
+          `UPDATE workflow_executions
+           SET status = 'CANCELLED',
+               cancellation_requested_at = NOW(),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [executionId]
+        );
+      } else {
+        await client.query(
+          `UPDATE workflow_executions
+           SET cancellation_requested_at = NOW(),
+               updated_at = NOW()
+           WHERE id = $1`,
+          [executionId]
+        );
+      }
+
+      await client.query('COMMIT');
+      return 'REQUESTED';
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async finalizeCancellation(
+    executionId: string,
+    ownership: ExecutionOwnership
+  ): Promise<void> {
+    const client = await this.pool.connect();
+
+    try {
+      await client.query('BEGIN');
+
+      // Lock and validate the current worker's fencing token.
+      await this.lockExecutionWithOwnership(client, executionId, ownership);
+
+      const result = await client.query(
+        `SELECT cancellation_requested_at
+         FROM workflow_executions
+         WHERE id = $1`,
+        [executionId]
+      );
+
+      if (result.rows[0].cancellation_requested_at === null) {
+        throw new Error(
+          `Execution ${executionId} has no cancellation request`
+        );
+      }
+
+      await client.query(
+        `UPDATE step_executions
+         SET status = 'CANCELLED',
+             completed_at = NOW()
+         WHERE execution_id = $1
+           AND status IN ('PENDING', 'RUNNING')`,
+        [executionId]
+      );
+
+      await client.query(
+        `UPDATE workflow_executions
+         SET status = 'CANCELLED',
+             updated_at = NOW()
+         WHERE id = $1`,
+        [executionId]
+      );
+
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async cancelExecution(executionId: string): Promise<void> {
     const client = await this.pool.connect();
 
@@ -773,6 +902,18 @@ export class PostgresExecutionRepository
         executionId,
         ownership
       );
+
+      // Cancellation and completion serialize on the workflow row.
+      const cancellationResult = await client.query(
+        `SELECT cancellation_requested_at
+         FROM workflow_executions
+         WHERE id = $1`,
+        [executionId]
+      );
+
+      if (cancellationResult.rows[0].cancellation_requested_at !== null) {
+        throw new ExecutionCancellationRequestedError(executionId);
+      }
 
       // Check unfinished steps after acquiring the workflow lock.
       const unfinishedStepsResult = await client.query(
