@@ -27,6 +27,7 @@ import type {
   WorkflowExecution as WorkflowExecutionSnapshot,
 } from '../../domain/execution/execution.types.js';
 import { ExecutionLeaseLostError } from '../../domain/execution/execution-lease-lost-error.js';
+import { ExecutionCancellationRequestedError } from '../../domain/execution/errors/execution-cancellation-requested-error.js';
 
 export interface WorkflowExecutionOptions {
   readonly signal?: AbortSignal;
@@ -615,10 +616,17 @@ export class WorkflowRunner {
         return await cancelExecution();
       }
 
+      try {
+        await this.repository.completeExecution(executionId, ownership);
+      } catch (error) {
+        if (!(error instanceof ExecutionCancellationRequestedError)) {
+          throw error;
+        }
+
+        return await cancelExecution();
+      }
+
       execution.complete();
-
-      await this.repository.completeExecution(executionId, ownership);
-
       assertLeaseActive();
 
       return {
