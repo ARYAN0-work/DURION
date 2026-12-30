@@ -683,6 +683,27 @@ export class PostgresExecutionRepository
     }
   }
 
+  async findCancellationRequestedExecutions(
+    executionIds: string[],
+  ): Promise<string[]> {
+    if (executionIds.length === 0) {
+      return [];
+    }
+
+    const result = await this.pool.query(
+      `
+        SELECT id
+        FROM workflow_executions
+        WHERE id = ANY($1::uuid[])
+          AND status = 'RUNNING'
+          AND cancellation_requested_at IS NOT NULL
+      `,
+      [executionIds],
+    );
+
+    return result.rows.map((row) => row.id);
+  }
+
   async requestCancellation(
     executionId: string
   ): Promise<CancellationRequestResult> {
