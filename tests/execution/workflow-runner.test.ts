@@ -72,6 +72,14 @@ function createWorkflowRunner(
 
 function createMockRepository(): ExecutionRepository {
   return {
+    async requestCancellation() {
+      return 'REQUESTED';
+    },
+
+    async finalizeCancellation() {
+      return;
+    },
+
     async claimPendingExecution() {
       return null;
     },
@@ -384,7 +392,7 @@ describe('WorkflowRunner', () => {
     const repository = createMockRepository();
 
     let cancelExecutionCalled = false;
-    repository.cancelExecution = async () => {
+    repository.finalizeCancellation = async () => {
       cancelExecutionCalled = true;
     };
 
@@ -448,7 +456,7 @@ describe('WorkflowRunner', () => {
     let cancelExecutionCalled = false;
     let secondStepExecuted = false;
 
-    repository.cancelExecution = async () => {
+    repository.finalizeCancellation = async () => {
       cancelExecutionCalled = true;
     };
 
@@ -511,7 +519,7 @@ describe('WorkflowRunner', () => {
       createExecutionCalled = true;
     };
 
-    repository.cancelExecution = async () => {
+    repository.finalizeCancellation = async () => {
       cancelExecutionCalled = true;
     };
 
@@ -558,7 +566,7 @@ describe('WorkflowRunner', () => {
 
     let cancelExecutionCalled = false;
 
-    repository.cancelExecution = async () => {
+    repository.finalizeCancellation = async () => {
       cancelExecutionCalled = true;
     };
 
@@ -1132,7 +1140,7 @@ describe('WorkflowRunner', () => {
     };
 
     let cancelExecutionCalled = false;
-    repository.cancelExecution = async () => {
+    repository.finalizeCancellation = async () => {
       cancelExecutionCalled = true;
     };
 
@@ -1445,7 +1453,7 @@ describe('WorkflowRunner', () => {
     let receivedSignal: AbortSignal | undefined;
     let cancelExecutionCalled = false;
 
-    repository.cancelExecution = async () => {
+    repository.finalizeCancellation = async () => {
       cancelExecutionCalled = true;
     };
 
