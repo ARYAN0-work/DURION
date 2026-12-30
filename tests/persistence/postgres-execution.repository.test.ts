@@ -861,6 +861,185 @@ describe('PostgresExecutionRepository', () => {
   });
 });
 
+  it('immediately cancels a pending execution when cancellation is requested', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'request-cancel-pending',
+      status: 'PENDING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await expect(repository.requestCancellation(id))
+        .resolves.toBe('REQUESTED');
+
+      const result = await pool.query(
+        `SELECT status, cancellation_requested_at
+         FROM workflow_executions WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0].status).toBe('CANCELLED');
+      expect(result.rows[0].cancellation_requested_at).not.toBeNull();
+
+      await expect(repository.requestCancellation(id))
+        .resolves.toBe('ALREADY_CANCELLED');
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+  it('records cancellation request without immediately cancelling a running execution', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'request-cancel-running',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await expect(repository.requestCancellation(id))
+        .resolves.toBe('REQUESTED');
+
+      const result = await pool.query(
+        `SELECT status, cancellation_requested_at
+         FROM workflow_executions WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0].status).toBe('RUNNING');
+      expect(result.rows[0].cancellation_requested_at).not.toBeNull();
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+  it('returns ALREADY_REQUESTED for a repeated running cancellation request', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'duplicate-cancellation-request',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await expect(repository.requestCancellation(id))
+        .resolves.toBe('REQUESTED');
+
+      await expect(repository.requestCancellation(id))
+        .resolves.toBe('ALREADY_REQUESTED');
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+  it('returns ALREADY_CANCELLED for an already cancelled execution', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'already-cancelled-request',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      await repository.cancelExecution(id);
+
+      await expect(repository.requestCancellation(id))
+        .resolves.toBe('ALREADY_CANCELLED');
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
+  it.each(['COMPLETED', 'FAILED'] as const)(
+    'returns NOT_CANCELLABLE for a %s execution',
+    async (status) => {
+      const id = randomUUID();
+
+      await repository.createExecution({
+        id,
+        workflowId: 'terminal-cancellation-request',
+        status,
+        currentStep: 1,
+        context: {},
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+
+      try {
+        await expect(repository.requestCancellation(id))
+          .resolves.toBe('NOT_CANCELLABLE');
+
+        const execution = await repository.findExecutionById(id);
+        expect(execution?.status).toBe(status);
+      } finally {
+        await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+      }
+    }
+  );
+
+  it('returns NOT_FOUND for a missing execution', async () => {
+    await expect(repository.requestCancellation(randomUUID()))
+      .resolves.toBe('NOT_FOUND');
+  });
+
+  it('serializes concurrent cancellation requests for a running execution', async () => {
+    const id = randomUUID();
+
+    await repository.createExecution({
+      id,
+      workflowId: 'concurrent-cancellation-requests',
+      status: 'RUNNING',
+      currentStep: 0,
+      context: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+
+    try {
+      const results = await Promise.all([
+        repository.requestCancellation(id),
+        repository.requestCancellation(id),
+      ]);
+
+      expect(results.sort()).toEqual([
+        'ALREADY_REQUESTED',
+        'REQUESTED',
+      ]);
+
+      const result = await pool.query(
+        `SELECT status, cancellation_requested_at
+         FROM workflow_executions WHERE id = $1`,
+        [id]
+      );
+
+      expect(result.rows[0].status).toBe('RUNNING');
+      expect(result.rows[0].cancellation_requested_at).not.toBeNull();
+    } finally {
+      await pool.query('DELETE FROM workflow_executions WHERE id = $1', [id]);
+    }
+  });
+
   it('cancels a running workflow and only its active steps', async () => {
     const id = randomUUID();
 
