@@ -68,6 +68,8 @@ export interface ExecutionRepository {
 
   completeExecution(executionId: string, ownership: ExecutionOwnership): Promise<void>;
 
+  findCancellationRequestedExecutions(executionIds: string[]): Promise<string[]>;
+
   requestCancellation(
     executionId: string
   ): Promise<CancellationRequestResult>;
