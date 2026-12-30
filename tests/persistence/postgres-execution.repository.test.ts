@@ -861,6 +861,44 @@ describe('PostgresExecutionRepository', () => {
   });
 });
 
+  it('finds only running executions with durable cancellation requests', async () => {
+    const requestedId = randomUUID();
+    const runningId = randomUUID();
+    const pendingId = randomUUID();
+    const completedId = randomUUID();
+
+    const ids = [requestedId, runningId, pendingId, completedId];
+
+    try {
+      for (const [index, id] of ids.entries()) {
+        await repository.createExecution({
+          id,
+          workflowId: `cancellation-lookup-${index}`,
+          status: index === 2 ? 'PENDING' : index === 3 ? 'COMPLETED' : 'RUNNING',
+          currentStep: 0,
+          context: {},
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }
+
+      await repository.requestCancellation(requestedId);
+
+      await expect(
+        repository.findCancellationRequestedExecutions(ids),
+      ).resolves.toEqual([requestedId]);
+
+      await expect(
+        repository.findCancellationRequestedExecutions([]),
+      ).resolves.toEqual([]);
+    } finally {
+      await pool.query(
+        'DELETE FROM workflow_executions WHERE id = ANY($1::uuid[])',
+        [ids],
+      );
+    }
+  });
+
   it('immediately cancels a pending execution when cancellation is requested', async () => {
     const id = randomUUID();
 
