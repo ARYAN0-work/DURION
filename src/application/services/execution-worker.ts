@@ -42,6 +42,7 @@ export class ExecutionWorker {
   private heartbeatInFlight: Promise<void> | undefined;
 
   private readonly activeTasks = new Set<Promise<void>>();
+  private readonly activeExecutions = new Map<string, AbortController>();
   private recoveryCursor: ExecutionRecoveryCursor | undefined;
   private recoveryFirst = true;
 
@@ -207,6 +208,8 @@ export class ExecutionWorker {
   }
 
   private async pollOnce(): Promise<void> {
+    await this.monitorCancellationRequests();
+
     let capacity = this.limiter.availableCapacity;
 
     if (capacity <= 0 || this.stopping) {
@@ -228,6 +231,21 @@ export class ExecutionWorker {
 
     if (!recoveryFirst && capacity > 0 && !this.stopping) {
       await this.pollRecoveries();
+    }
+  }
+
+  private async monitorCancellationRequests(): Promise<void> {
+    const executionIds = [...this.activeExecutions.keys()];
+
+    if (executionIds.length === 0) {
+      return;
+    }
+
+    const requestedIds =
+      await this.repository.findCancellationRequestedExecutions(executionIds);
+
+    for (const executionId of requestedIds) {
+      this.activeExecutions.get(executionId)?.abort();
     }
   }
 
@@ -354,12 +372,20 @@ export class ExecutionWorker {
 
       ownershipTransferred = true;
 
-      await this.runner.executeExisting(
-        workflow,
-        claimed.execution,
-        claimed.ownership,
-        lease,
-      );
+      const controller = new AbortController();
+      this.activeExecutions.set(execution.id, controller);
+
+      try {
+        await this.runner.executeExisting(
+          workflow,
+          claimed.execution,
+          claimed.ownership,
+          lease,
+          { signal: controller.signal },
+        );
+      } finally {
+        this.activeExecutions.delete(execution.id);
+      }
     } catch (error) {
       this.reportError(error);
     } finally {
