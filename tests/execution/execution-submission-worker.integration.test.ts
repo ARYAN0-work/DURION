@@ -41,6 +41,14 @@ function createInMemoryRepository() {
   const steps = new Map<string, StepExecution>();
 
   const repository: ExecutionRepository = {
+    async requestCancellation() {
+      return 'REQUESTED';
+    },
+
+    async finalizeCancellation() {
+      return;
+    },
+
     async reclaimExecution() {
       return null;
     },
