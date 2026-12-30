@@ -14,6 +14,13 @@ export interface ExecutionRecoveryCursor {
   readonly id: string;
 }
 
+export type CancellationRequestResult =
+  | 'REQUESTED'
+  | 'ALREADY_REQUESTED'
+  | 'ALREADY_CANCELLED'
+  | 'NOT_FOUND'
+  | 'NOT_CANCELLABLE';
+
 export interface ExecutionRepository {
   claimExecution(
     executionId: string,
@@ -60,6 +67,10 @@ export interface ExecutionRepository {
   ): Promise<void>;
 
   completeExecution(executionId: string, ownership: ExecutionOwnership): Promise<void>;
+
+  requestCancellation(
+    executionId: string
+  ): Promise<CancellationRequestResult>;
 
   cancelExecution(executionId: string): Promise<void>;
 
