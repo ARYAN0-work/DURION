@@ -182,9 +182,100 @@ describe('ExecutionWorker', () => {
       claimedExecution.execution,
       claimedExecution.ownership,
       lease,
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
     );
 
     await deps.worker.stop();
+  });
+
+  it('aborts an active execution when PostgreSQL reports cancellation', async () => {
+    const deps = createDependencies();
+    const started = deferred<void>();
+    const finish = deferred<void>();
+    let receivedSignal: AbortSignal | undefined;
+
+    deps.repository.findCancellationRequestedExecutions = vi.fn(async () => []);
+
+    deps.runner.executeExisting = vi.fn(async (...args: unknown[]) => {
+      const options = args[4] as { signal: AbortSignal };
+      receivedSignal = options.signal;
+      started.resolve();
+      await finish.promise;
+      return {
+        executionId: execution.id,
+        workflowId: workflow.id,
+        status: 'CANCELLED' as const,
+        context: execution.context,
+      };
+    }) as unknown as typeof deps.runner.executeExisting;
+
+    await deps.worker.start();
+    await started.promise;
+
+    deps.repository.findCancellationRequestedExecutions =
+      vi.fn(async () => [execution.id]);
+
+    await waitFor(() => receivedSignal?.aborted === true);
+
+    expect(receivedSignal?.aborted).toBe(true);
+
+    finish.resolve();
+    await deps.worker.stop();
+  });
+
+  it('monitors cancellation even when maximum concurrency is reached', async () => {
+    const deps = createDependencies();
+    const started = deferred<void>();
+    const finish = deferred<void>();
+    let receivedSignal: AbortSignal | undefined;
+
+    deps.repository.findCancellationRequestedExecutions = vi.fn(async () => []);
+
+    deps.runner.executeExisting = vi.fn(async (...args: unknown[]) => {
+      receivedSignal = (args[4] as { signal: AbortSignal }).signal;
+      started.resolve();
+      await finish.promise;
+      return {
+        executionId: execution.id,
+        workflowId: workflow.id,
+        status: 'CANCELLED' as const,
+        context: execution.context,
+      };
+    }) as unknown as typeof deps.runner.executeExisting;
+
+    // One slot means the active execution immediately fills capacity.
+    const worker = new ExecutionWorker(
+      deps.repository,
+      deps.leaseManager,
+      deps.heartbeat,
+      deps.registry,
+      deps.runner,
+      {
+        workerId,
+        maxConcurrency: 1,
+        pollIntervalMs: 10,
+        batchSize: 5,
+        heartbeatIntervalMs: 10_000,
+        onError: vi.fn(),
+      },
+    );
+
+    await worker.start();
+    await started.promise;
+
+    expect(worker.activeCount).toBe(1);
+
+    deps.repository.findCancellationRequestedExecutions =
+      vi.fn(async () => [execution.id]);
+
+    await waitFor(() => receivedSignal?.aborted === true);
+
+    expect(receivedSignal?.aborted).toBe(true);
+
+    finish.resolve();
+    await worker.stop();
   });
 
   it('acquires the Redis lease before claiming the execution', async () => {
@@ -293,6 +384,9 @@ describe('ExecutionWorker', () => {
       runningExecution,
       recoveredClaim.ownership,
       recoveryLease,
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
     );
 
     await deps.worker.stop();
