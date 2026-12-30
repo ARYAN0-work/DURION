@@ -8,7 +8,11 @@
     "start": "tsx src/server.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "frontend:dev": "pnpm --filter @durion/frontend dev",
+    "frontend:build": "pnpm --filter @durion/frontend build",
+    "frontend:test": "pnpm --filter @durion/frontend test",
+    "frontend:typecheck": "pnpm --filter @durion/frontend typecheck"
   },
   "keywords": [],
   "author": "",

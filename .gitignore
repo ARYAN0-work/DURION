@@ -1,4 +1,9 @@
 notes
 node_modules
-dist.env
+dist
+frontend/dist
+coverage
 .env
+.env.*
+!.env.example
+!frontend/.env.example
