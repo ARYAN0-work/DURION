@@ -72,6 +72,11 @@ export interface ExecutionRepository {
     executionId: string
   ): Promise<CancellationRequestResult>;
 
+  finalizeCancellation(
+    executionId: string,
+    ownership: ExecutionOwnership
+  ): Promise<void>;
+
   cancelExecution(executionId: string): Promise<void>;
 
   recordStepRetry(
