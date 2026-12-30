@@ -1,22 +1,31 @@
 {
-  "name": "DURION",
+  "name": "durion",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "private": true,
+  "description": "A durable distributed workflow execution engine",
   "scripts": {
-    "dev": "tsx src/index.ts",
-    "start": "tsx src/server.ts",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
-    "frontend:dev": "pnpm --filter @durion/frontend dev",
-    "frontend:build": "pnpm --filter @durion/frontend build",
-    "frontend:test": "pnpm --filter @durion/frontend test",
-    "frontend:typecheck": "pnpm --filter @durion/frontend typecheck"
+    "dev": "pnpm --filter @durion/api dev",
+    "start": "pnpm --filter @durion/api start",
+
+    "api:test": "pnpm --filter @durion/api test",
+    "api:test:watch": "pnpm --filter @durion/api test:watch",
+    "api:typecheck": "pnpm --filter @durion/api typecheck",
+
+    "web:dev": "pnpm --filter @durion/web dev",
+    "web:build": "pnpm --filter @durion/web build",
+    "web:test": "pnpm --filter @durion/web test",
+    "web:typecheck": "pnpm --filter @durion/web typecheck",
+
+    "test": "pnpm api:test",
+    "test:all": "pnpm api:test && pnpm web:test",
+    "typecheck": "pnpm api:typecheck",
+    "typecheck:all": "pnpm api:typecheck && pnpm web:typecheck",
+
+    "frontend:dev": "pnpm web:dev",
+    "frontend:build": "pnpm web:build",
+    "frontend:test": "pnpm web:test",
+    "frontend:typecheck": "pnpm web:typecheck"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
@@ -24,25 +33,5 @@
       "onFail": "download"
     }
   },
-  "packageManager": "pnpm@12.29.0",
-  "type": "module",
-  "devDependencies": {
-    "@types/express": "^5.0.6",
-    "@types/node": "^26.6.12",
-    "@types/pg": "^8.23.1",
-    "@types/supertest": "^7.2.1",
-    "supertest": "^7.3.2",
-    "tsx": "^4.23.16",
-    "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
-  },
-  "dependencies": {
-    "dotenv": "^18.0.10",
-    "express": "^5.3.0",
-    "helmet": "^9.0.0",
-    "pg": "^8.23.1",
-    "pino": "^10.4.0",
-    "redis": "^6.4.0",
-    "zod": "^4.6.7"
-  }
+  "packageManager": "pnpm@12.29.0"
 }

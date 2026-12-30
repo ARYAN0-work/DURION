@@ -12,8 +12,7 @@
     "noEmit": true
   },
   "include": [
-  "src/**/*.ts",
-  "tests/**/*.ts",
-  "experiments/**/*.ts"
+    "src/**/*.ts",
+    "tests/**/*.ts"
   ]
 }
