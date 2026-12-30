@@ -72,6 +72,10 @@ function createWorkflowRunner(
 
 function createMockRepository(): ExecutionRepository {
   return {
+    async findCancellationRequestedExecutions() {
+      return [];
+    },
+
     async requestCancellation() {
       return 'REQUESTED';
     },
